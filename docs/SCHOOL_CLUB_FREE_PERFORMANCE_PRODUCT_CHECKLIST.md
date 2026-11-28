@@ -765,3 +765,7 @@ Elite remains future scope. Private-service evidence should inform—not pre-com
 ## 18. Explicit non-goals
 
 This audit does not implement features; change runtime code/tests/migrations/dependencies/workflows; alter pricing, billing, `RoleEnum`, organization entitlements, player identity, scoring, DLS, results, innings state, historical import, AI execution, video processing or public routes; create phases; expose Elite; authorize identifiable child-data sale; or authorize private messages as analytics/model input.
+
+### Issue #644 operational acceptance
+
+The synthetic School/Club rehearsal and its limits are recorded in [acceptance evidence](TEAM_PERFORMANCE_TRIAL_ACCEPTANCE_EVIDENCE.md) and the [operator runbook](TEAM_PERFORMANCE_TRIAL_OPERATOR_RUNBOOK.md). This adds acceptance coverage, not commercial readiness. The recommendation is **NO-GO for a real pilot**: the live trial-only retained-report UI does not render the successful API response, and missing completion-capture recovery remains unresolved. No real trial activation is authorized by these tests.
