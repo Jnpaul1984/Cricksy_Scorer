@@ -162,7 +162,7 @@ function stubOrganization(
   cy.visitWithAuth(`/${base}/${id}/team-performance`, 'free');
 }
 
-describe('School/Club Team Performance staff pilot', () => {
+(Cypress.env('trialLive') ? describe.skip : describe)('School/Club Team Performance staff pilot', () => {
   for (const [kind, id, title] of [
     ['school', 'school-pilot', 'Central School'],
     ['club', 'club-pilot', 'Central Cricket Club'],
@@ -440,4 +440,27 @@ describe('School/Club Team Performance staff pilot', () => {
       cy.contains('Team runs').should('not.exist');
     });
   }
+});
+
+// Enabled only by the PostgreSQL acceptance fixture's isolated HTTP server.
+(Cypress.env('trialLive') ? describe : describe.skip)('Live synthetic trial retained report', () => {
+  it('reads the exhausted trial and retained report through the real API and keeps Free teams accessible', () => {
+    const fixture = Cypress.env('trialLive');
+    const base = fixture.kind === 'school' ? 'schools' : 'clubs';
+    cy.visit(`/${base}/${fixture.organization}/team-performance`, {
+      onBeforeLoad(win) { win.localStorage.setItem('cricksy_token', fixture.token); },
+    });
+    cy.contains('Games used: 3. Games remaining: 0.').should('be.visible');
+    cy.contains('button', 'View retained trial report').click();
+    cy.get('table[aria-labelledby="report-trend-heading"]').should('be.visible');
+    cy.contains('Activate eligible Team trial').should('not.exist');
+  });
+  it('keeps the real Free Teams page available after trial exhaustion', () => {
+    const fixture = Cypress.env('trialLive');
+    const base = fixture.kind === 'school' ? 'schools' : 'clubs';
+    cy.visit(`/${base}/${fixture.organization}/teams`, {
+      onBeforeLoad(win) { win.localStorage.setItem('cricksy_token', fixture.token); },
+    });
+    cy.contains('Synthetic adult').should('be.visible');
+  });
 });
