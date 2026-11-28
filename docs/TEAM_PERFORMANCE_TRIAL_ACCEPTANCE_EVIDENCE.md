@@ -25,9 +25,9 @@ The acceptance fixture seeds verified prerequisite/history and frozen player/Tea
 
 ## Runtime findings and separately scoped remediation
 
-**R1 — retained report invisible for trial-only staff (live-pilot blocker).** In the actual browser, independent pilot Team listing returns 403, Free Team listing returns 200, exhausted trial status returns 200, and clicking the retained-report button fetches report JSON with HTTP 200. The report table never appears. `OrganizationTeamPerformanceView.vue` still gates the report section with `teamsOrganizationId === organizationId`; the Free-Team fallback does not set that pilot listing marker. Remediation requires a separately reviewed runtime/UI change distinguishing trial report presentation from pilot analytics authority, with a live browser regression for School and Club. Preserve the independent pilot grant and current membership/revocation guards. The opt-in browser assertion remains strict; it is not marked xfail or made to accept missing content.
+**R1 — [#646](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/646): retained report invisible for trial-only staff (live-pilot blocker).** In the actual browser, independent pilot Team listing returns 403, Free Team listing returns 200, exhausted trial status returns 200, and clicking the retained-report button fetches report JSON with HTTP 200. The report table never appears. `OrganizationTeamPerformanceView.vue` still gates the report section with `teamsOrganizationId === organizationId`; the Free-Team fallback does not set that pilot listing marker. Remediation requires a separately reviewed runtime/UI change distinguishing trial report presentation from pilot analytics authority, with a live browser regression for School and Club. Preserve the independent pilot grant and current membership/revocation guards. The opt-in browser assertion remains strict; it is not marked xfail or made to accept missing content.
 
-**R2 — missed capture recovery gap (operational blocker).** Injected capture failure leaves Free result HTTP 201 and persisted result HTTP 200, but no completion event. Later staff verification returns `verified: false` and review_required. There is no demonstrated trusted chronology source or supported automatic reconstruction path. Snapshot processing failure differs: a persisted completion event survives and verification atomically retries it once. Remediation should define a separately scoped durable completion/outbox/reconciliation design and operator review procedure against the approved chronology rules. Do not infer order from Game IDs, played dates or result timestamps, create ad-hoc consumption rows, or claim an extension supplies missing evidence.
+**R2 — [#647](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/647): missed capture recovery gap (operational blocker).** Injected capture failure leaves Free result HTTP 201 and persisted result HTTP 200, but no completion event. Later staff verification returns `verified: false` and review_required. There is no demonstrated trusted chronology source or supported automatic reconstruction path. Snapshot processing failure differs: a persisted completion event survives and verification atomically retries it once. Remediation should define a separately scoped durable completion/outbox/reconciliation design and operator review procedure against the approved chronology rules. Do not infer order from Game IDs, played dates or result timestamps, create ad-hoc consumption rows, or claim an extension supplies missing evidence.
 
 **Known unrelated frontend failure.** `coachProPlusVideoSessionsModalRendering.spec.ts`, case “falls back to quick_results when deep_results is null,” expects “Quick analysis complete” but receives the in-progress message. This was recorded during #643; no video/AI code or tests are changed here. Focused Team Performance results must be distinguished from that failure.
 
@@ -43,10 +43,12 @@ python -m alembic -c backend/alembic.ini upgrade head
 pytest backend/tests/test_organization_performance_trial_acceptance.py -q --tb=short
 # Build the real browser fixture against its loopback API first:
 VITE_API_BASE=http://127.0.0.1:8014 npm --prefix frontend run build-only
-ISSUE644_BROWSER=1 pytest backend/tests/test_organization_performance_trial_acceptance.py -q -k none --tb=short
+# Run each live case in a separate process (isolates server/client event loops):
+ISSUE644_BROWSER=1 pytest backend/tests/test_organization_performance_trial_acceptance.py -q -k 'none and school' -x --tb=short
+ISSUE644_BROWSER=1 pytest backend/tests/test_organization_performance_trial_acceptance.py -q -k 'none and club' -x --tb=short
 ```
 
-The opt-in runner requires Docker, `cypress/included:15.8.1`, installed frontend dependencies, available loopback ports 8014/3000 and the checkout under `/workspace` (mounted into the browser container). It writes synthetic browser logs to `/tmp/issue644-browser-{school,club}.log`. Do not upload raw logs without checking for authentication material. Ordinary CI runs the API cases in the existing `test_organization_*.py` PostgreSQL gate; it skips live-browser fixture mode unless explicitly enabled. Ordinary School Free Cypress retains its intercepted tests and skips the live-only cases. An opt-in skip is not a passing live journey.
+The opt-in runner requires Docker, `cypress/included:15.8.1`, installed frontend dependencies, available loopback ports 8014/3000 and the checkout under `/workspace` (mounted into the browser container). It writes synthetic browser logs into a unique private temporary directory printed by the fixture. Earlier reproduction logs were captured locally as `/tmp/issue644-browser-{school,club}.log`. Do not upload raw logs without checking for authentication material. Ordinary CI runs the API cases in the existing `test_organization_*.py` PostgreSQL gate; it skips live-browser fixture mode unless explicitly enabled. Ordinary School Free Cypress retains its intercepted tests and skips the live-only cases. An opt-in skip is not a passing live journey.
 
 Regression command, on the separate migrated `issue644reg` database:
 
@@ -62,6 +64,14 @@ ruff check backend/tests/test_organization_performance_trial_acceptance.py
 ruff format --check backend/tests/test_organization_performance_trial_acceptance.py
 git diff --check
 ```
+
+## Recorded results
+
+- Initial API rehearsal: 6/6 passed, School/Club × normal/snapshot-fault/capture-fault. The final fixture also checks a later Free result and statistics request after revocation.
+- Real browser: School 1 passed (Free Teams), 1 failed (retained report), 14 intercepted cases pending; Club the same. Totals: **2 passed, 2 failed, 28 pending**. Both report requests returned HTTP 200. These failures determine NO-GO and remain reproducible, without xfail or weakened assertions.
+- Focused Team Performance Vue tests: **28/28 passed**. Combined with the known Coach Pro Plus file: **43 passed, 1 failed** (44 total). The unrelated failure is recorded above.
+- Frontend typecheck and production build passed. Local configured pre-commit hooks all passed (Ruff, format, mypy, end-of-file, whitespace, private-key detection; YAML not applicable). `git diff --check` passed.
+- Broader migrated PostgreSQL regressions and required repository CI are reported with their final results in the linked PR; optional live-browser mode is explicitly excluded from green ordinary CI.
 
 ## Decision boundary
 
