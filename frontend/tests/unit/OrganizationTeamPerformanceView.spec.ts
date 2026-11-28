@@ -982,4 +982,42 @@ describe('organization Team Performance pilot view', () => {
     },
   );
 
+  it.each(['expired', 'revoked', 'review_required'] as const)(
+    'withholds the retained-report action for a %s trial without a pilot grant',
+    async (state) => {
+      trialOnly();
+      vi.mocked(schoolApi.getOrganizationTeamTrialStatus).mockResolvedValue({
+        state, games_used: 1, games_remaining: 2,
+        expires_at: '2027-02-26T12:00:00Z', report_access_until: null,
+      });
+      const wrapper = mountView(ref('school-a'));
+      await flushPromises();
+      expect(wrapper.findAll('button').some((button) => button.text() === 'View retained trial report')).toBe(false);
+      expect(wrapper.find('[aria-labelledby="coach-report-heading"]').exists()).toBe(false);
+      expect(schoolApi.getOrganizationTeamTrialReport).not.toHaveBeenCalled();
+      wrapper.unmount();
+    },
+  );
+
+  it('discards a trial-only report failure after access loss and restoration', async () => {
+    trialOnly();
+    let rejectReport!: (reason: Error) => void;
+    vi.mocked(schoolApi.getOrganizationTeamTrialReport).mockImplementation(
+      () => new Promise((_resolve, reject) => { rejectReport = reject; }),
+    );
+    const role = ref<SchoolMembershipRole>('coach');
+    const wrapper = mountView(ref('school-a'), role);
+    await flushPromises();
+    await wrapper.findAll('button').find((item) => item.text() === 'View retained trial report')!.trigger('click');
+    role.value = 'viewer';
+    await flushPromises();
+    role.value = 'coach';
+    await flushPromises();
+    rejectReport(new Error('stale trial-only error'));
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('stale trial-only error');
+    expect(wrapper.find('[aria-labelledby="coach-report-heading"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
 });
