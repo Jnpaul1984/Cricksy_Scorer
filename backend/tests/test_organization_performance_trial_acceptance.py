@@ -7,6 +7,8 @@ import datetime as dt
 import json
 import os
 import subprocess
+import shutil
+import tempfile
 import threading
 from pathlib import Path
 
@@ -49,9 +51,9 @@ def _live_browser(owner, org_id, kind):
         ),
     }
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - fixed synthetic-test command; no shell interpolation
             [
-                "docker",
+                shutil.which("docker") or "/usr/bin/docker",
                 "run",
                 "--rm",
                 "--network",
@@ -76,7 +78,9 @@ def _live_browser(owner, org_id, kind):
             text=True,
             timeout=240,
         )
-        Path(f"/tmp/issue644-browser-{kind}.log").write_text(result.stdout + result.stderr)
+        evidence_dir = Path(tempfile.mkdtemp(prefix="issue644-browser-"))
+        (evidence_dir / f"{kind}.log").write_text(result.stdout + result.stderr)
+        print(f"Synthetic browser evidence directory: {evidence_dir}")
         assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-1000:]
     finally:
         server.should_exit = True
