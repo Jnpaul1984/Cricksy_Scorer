@@ -451,8 +451,21 @@ function stubOrganization(
       onBeforeLoad(win) { win.localStorage.setItem('cricksy_token', fixture.token); },
     });
     cy.contains('Games used: 3. Games remaining: 0.').should('be.visible');
+    cy.intercept('GET', '**/team-performance/teams/*/trial/report').as('liveRetainedReport');
     cy.contains('button', 'View retained trial report').click();
     cy.get('table[aria-labelledby="report-trend-heading"]').should('be.visible');
+    cy.contains('button', /^View report$/).should('not.exist');
+    cy.get('[aria-labelledby="recent-form-heading"]').should('not.exist');
+    cy.get('[aria-labelledby="phase-heading"]').should('not.exist');
+    cy.wait('@liveRetainedReport').then(({ response }) => {
+      expect(response?.statusCode).to.eq(200);
+      const teamId = response?.body.readiness.team_id;
+      cy.request({
+        url: `http://127.0.0.1:8014/api/organizations/${fixture.organization}/team-performance/teams/${teamId}/coach-report?as_of_date=2026-12-01`,
+        headers: { Authorization: `Bearer ${fixture.token}` },
+        failOnStatusCode: false,
+      }).its('status').should('eq', 403);
+    });
     cy.contains('Activate eligible Team trial').should('not.exist');
   });
   it('keeps the real Free Teams page available after trial exhaustion', () => {

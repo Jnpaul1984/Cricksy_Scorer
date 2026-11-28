@@ -18,6 +18,7 @@ import type {
   SchoolMembershipRole,
   SchoolMembership,
   SchoolOrganization,
+  SchoolTeam,
   OrganizationTeamTrialStatus,
 } from '@/types/schoolAdmin';
 import OrganizationTeamPerformanceView from '@/views/school/OrganizationTeamPerformanceView.vue';
@@ -254,12 +255,13 @@ function mountView(
   role: Ref<SchoolMembershipRole> = ref('coach'),
   membershipStatus: Ref<SchoolMembership['status']> = ref('active'),
   organizationStatus: Ref<SchoolOrganization['status']> = ref('active'),
+  organizationType: Ref<FreeOrganizationType> = ref('school'),
 ) {
   return mount(OrganizationTeamPerformanceView, {
     global: {
       provide: {
         [schoolContextKey as symbol]: schoolContext(
-          organizationId, role, ref('school'), membershipStatus, organizationStatus,
+          organizationId, role, organizationType, membershipStatus, organizationStatus,
         ),
       },
       stubs: { RouterLink: true },
@@ -893,4 +895,91 @@ describe('organization Team Performance pilot view', () => {
     expect(wrapper.text()).not.toContain('late retained-report failure');
     expect(wrapper.find('table[aria-labelledby="report-trend-heading"]').exists()).toBe(false);
   });
+  function trialOnly() {
+    vi.mocked(schoolApi.listOrganizationTeamPerformanceTeams).mockRejectedValue(
+      Object.assign(new Error('Pilot grant unavailable'), { status: 403 }),
+    );
+    vi.mocked(schoolApi.listSchoolTeams).mockResolvedValue([
+      { ...team('team-a', 'school-a', 'active'), organization_id: 'school-a' } as SchoolTeam,
+    ]);
+    vi.mocked(schoolApi.getOrganizationTeamTrialStatus).mockResolvedValue({
+      state: 'exhausted', games_used: 3, games_remaining: 0,
+      expires_at: '2027-02-26T12:00:00Z', report_access_until: '2026-12-14T12:00:00Z',
+    });
+    vi.mocked(schoolApi.getOrganizationTeamTrialReport).mockResolvedValue(report());
+  }
+
+  it.each([['school', 'active'], ['school', 'exhausted'], ['club', 'active'], ['club', 'exhausted']] as const)(
+    'renders the %s %s retained report without granting pilot analytics',
+    async (kind, state) => {
+      trialOnly();
+      vi.mocked(schoolApi.getOrganizationTeamTrialStatus).mockResolvedValue({
+        state, games_used: state === 'active' ? 1 : 3, games_remaining: state === 'active' ? 2 : 0,
+        expires_at: '2027-02-26T12:00:00Z', report_access_until: state === 'exhausted' ? '2026-12-14T12:00:00Z' : null,
+      });
+      const wrapper = mountView(ref('school-a'), ref('coach'), ref('active'), ref('active'), ref(kind));
+      await flushPromises();
+      expect(wrapper.find('[aria-labelledby="coach-report-heading"]').exists()).toBe(false);
+      await wrapper.findAll('button').find((item) => item.text() === 'View retained trial report')!.trigger('click');
+      await flushPromises();
+      expect(wrapper.find('table[aria-labelledby="report-trend-heading"]').isVisible()).toBe(true);
+      expect(wrapper.text()).toContain('Saved five-match report');
+      expect(wrapper.findAll('button').some((button) => button.text() === 'View report')).toBe(false);
+      expect(wrapper.find('[aria-labelledby="recent-form-heading"]').exists()).toBe(false);
+      expect(wrapper.find('[aria-labelledby="phase-heading"]').exists()).toBe(false);
+      expect(schoolApi.getOrganizationTeamPerformance).not.toHaveBeenCalled();
+      expect(schoolApi.getOrganizationTeamCoachReport).not.toHaveBeenCalled();
+      expect(schoolApi.getOrganizationTeamRecentForm).not.toHaveBeenCalled();
+      expect(schoolApi.getOrganizationTeamPhaseAnalysis).not.toHaveBeenCalled();
+      wrapper.unmount();
+    },
+  );
+
+  it.each([403, 404])('clears a cached trial-only report when refresh is denied (%s)', async (status) => {
+    trialOnly();
+    const wrapper = mountView(ref('school-a'));
+    await flushPromises();
+    const button = wrapper.findAll('button').find((item) => item.text() === 'View retained trial report')!;
+    await button.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('table[aria-labelledby="report-trend-heading"]').isVisible()).toBe(true);
+    vi.mocked(schoolApi.getOrganizationTeamTrialReport).mockRejectedValue(
+      Object.assign(new Error('Trial access denied'), { status }),
+    );
+    await button.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[aria-labelledby="coach-report-heading"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Trial access denied');
+    wrapper.unmount();
+  });
+
+  it.each(['role', 'membership', 'organization'] as const)(
+    'does not restore a delayed trial-only report after %s access loss and restoration',
+    async (change) => {
+      trialOnly();
+      let resolveReport!: (value: OrganizationTeamCoachReport) => void;
+      vi.mocked(schoolApi.getOrganizationTeamTrialReport).mockImplementation(
+        () => new Promise((resolve) => { resolveReport = resolve; }),
+      );
+      const role = ref<SchoolMembershipRole>('coach');
+      const membershipStatus = ref<SchoolMembership['status']>('active');
+      const organizationStatus = ref<SchoolOrganization['status']>('active');
+      const wrapper = mountView(ref('school-a'), role, membershipStatus, organizationStatus);
+      await flushPromises();
+      await wrapper.findAll('button').find((item) => item.text() === 'View retained trial report')!.trigger('click');
+      if (change === 'role') role.value = 'viewer';
+      if (change === 'membership') membershipStatus.value = 'disabled';
+      if (change === 'organization') organizationStatus.value = 'suspended';
+      await flushPromises();
+      role.value = 'coach';
+      membershipStatus.value = 'active';
+      organizationStatus.value = 'active';
+      await flushPromises();
+      resolveReport(report());
+      await flushPromises();
+      expect(wrapper.find('[aria-labelledby="coach-report-heading"]').exists()).toBe(false);
+      wrapper.unmount();
+    },
+  );
+
 });

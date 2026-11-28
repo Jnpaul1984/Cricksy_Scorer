@@ -95,7 +95,7 @@ let formGeneration = 0;
 let phaseGeneration = 0;
 let reportGeneration = 0;
 let retainedReportGeneration = 0;
-let retainedReportDisplayed = false;
+const retainedReportDisplayed = ref(false);
 
 function clearData() {
   data.value = null;
@@ -358,7 +358,7 @@ watch(
   [organizationId, canManageTeams, selectedTeamId, asOfDate, reportRequested, reportRequestCount],
   async ([requestedOrganizationId, allowed, requestedTeamId, requestedDate, requested]) => {
     const generation = ++reportGeneration;
-    if (requested) retainedReportDisplayed = false;
+    if (requested) retainedReportDisplayed.value = false;
     coachReport.value = null;
     reportError.value = '';
     if (!allowed || !requestedOrganizationId) {
@@ -473,8 +473,8 @@ watch(
   ],
   () => {
     retainedReportGeneration += 1;
-    if (retainedReportDisplayed && !canDisplayRetainedReport(organizationId.value, selectedTeamId.value)) {
-      retainedReportDisplayed = false;
+    if (retainedReportDisplayed.value && !canDisplayRetainedReport(organizationId.value, selectedTeamId.value)) {
+      retainedReportDisplayed.value = false;
       coachReport.value = null;
       reportState.value = 'unavailable_access';
     }
@@ -510,13 +510,15 @@ async function viewRetainedTrialReport() {
   const team = selectedTeamId.value;
   if (!canDisplayRetainedReport(organization, team)) return;
   const generation = ++retainedReportGeneration;
+  retainedReportDisplayed.value = false;
+  coachReport.value = null;
   trialError.value = '';
   try {
     const result = await getOrganizationTeamTrialReport(organization, team);
     if (generation === retainedReportGeneration && canDisplayRetainedReport(organization, team)) {
       coachReport.value = result;
       reportState.value = result.readiness.state;
-      retainedReportDisplayed = true;
+      retainedReportDisplayed.value = true;
     }
   } catch (reason) {
     if (generation === retainedReportGeneration && canDisplayRetainedReport(organization, team))
@@ -531,7 +533,7 @@ onBeforeUnmount(() => {
   phaseGeneration += 1;
   reportGeneration += 1;
   retainedReportGeneration += 1;
-  retainedReportDisplayed = false;
+  retainedReportDisplayed.value = false;
   trialGeneration += 1;
   trialStatus.value = null;
   clearData();
@@ -983,16 +985,21 @@ onBeforeUnmount(() => {
     </section>
 
     <section
-      v-if="canManageTeams && teamsOrganizationId === organizationId"
+      v-if="canManageTeams && (teamsOrganizationId === organizationId || (retainedReportDisplayed && canDisplayRetainedReport(organizationId, selectedTeamId)))"
       class="coverage"
       aria-labelledby="coach-report-heading"
     >
       <h3 id="coach-report-heading">Team coach report</h3>
-      <p>
+      <p v-if="retainedReportDisplayed">
+        Saved five-match report for this Team. Based on recorded delivery data.
+        Historical completeness has not been verified.
+      </p>
+      <p v-else>
         Private five-match review for the selected Team and as-of date. Based on recorded delivery
         data. Historical completeness has not been verified.
       </p>
       <button
+        v-if="teamsOrganizationId === organizationId"
         type="button"
         :disabled="!selectedTeamId || !asOfDate || reportState === 'loading'"
         @click="
