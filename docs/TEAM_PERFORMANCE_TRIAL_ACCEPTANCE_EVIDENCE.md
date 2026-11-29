@@ -1,78 +1,62 @@
 # Issue #644 — controlled trial acceptance evidence
 
-**Recommendation: NO-GO for a real pilot.** Synthetic API journeys succeed, but a trial-only user cannot see the retained report in the actual frontend even when the report API returns 200. A missed completion-capture outage also lacks a demonstrated safe reconciliation path. Do not enable any real organization from this evidence. See the [operator runbook](TEAM_PERFORMANCE_TRIAL_OPERATOR_RUNBOOK.md).
+**Recommendation: NO-GO for a real pilot.** The migrated PostgreSQL API rehearsals pass, but neither final School nor Club live-browser journey passes. Both strict Team-selection cases fail as tracked in [#651](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/651). Do not enable a real organization or infer that uncompleted browser steps passed. See the [operator runbook](TEAM_PERFORMANCE_TRIAL_OPERATOR_RUNBOOK.md).
 
 ## Baseline and isolation
 
-Rehearsal baseline: current main `3ceae61d`, following merges #642 and #643. Policy sources: [approved decisions](ORGANIZATION_TEAM_PERFORMANCE_TRIAL_POLICY_DECISIONS.md), [locked pilot specification](ORGANIZATION_TEAM_PERFORMANCE_PILOT_SPEC.md), [governing checklist](SCHOOL_CLUB_FREE_PERFORMANCE_PRODUCT_CHECKLIST.md). This PR changes only acceptance tests and operational documentation; it does not change approved policy or runtime behavior.
+The final rehearsal uses main `c5e4933f` after merged #645, #648 and #649, on draft PR #650's existing branch `codex/issue-644-final-acceptance` (recovered from commit `a0802c87a04fd12de322debbce495da30f637c87`). Migration head is `20261018040000`. The recovered branch was checked out in an isolated worktree; the original checkout and its pre-existing working-tree edit were preserved. This PR changes acceptance tests and operational documents only. Policy and runtime behavior are unchanged.
 
-Linux, Python 3.12, existing repository backend dependencies, PostgreSQL 16 in a local disposable Docker container. Separate databases `issue644` (API/browser acceptance) and `issue644reg` (regression resets) were upgraded through Alembic to `20261018030000`. Synthetic adult-labelled accounts use `example.com`; no real organization, grant or production credential is used. Only synthetic availability is enabled through the operator API. Fixed trial clock: activation 2026-11-28 12:00 UTC; premium Games 28–30 November at 17:00 UTC; explicit 14-day boundary. These are test timestamps, not schedules for a live pilot.
+Validation used Linux, PostgreSQL 16 in a disposable local Docker container, separate `issue644` (School) and `issue644club` (Club) databases, synthetic adult-labelled `example.com` identities, loopback FastAPI ports 8014/8015, production Vue bundles on 3014/3015, and `cypress/included:15.8.1`. The browser uses real synthetic bearer tokens and no API response stubs. A detached pre-recovery checkout at `9c05d220` supplies the rollback guard. No real Team, production credential, deployment or live trial was used. Synthetic clock values and played dates are test data, not a pilot schedule.
 
-The acceptance fixture seeds verified prerequisite/history and frozen player/Team identities. It submits a delivery through `/games/{id}/deliveries`, completes through `/games/{id}/results`, and reads committed results and trial APIs. It does not replace the completion processor or authorization checks. Fault cases inject only completion capture or snapshot serialization failures. Historical ledgers are synthetic recorded evidence, not proof of a real complete match. Browser opt-in serves the real FastAPI app on loopback 8014 and the production Vue bundle on 3000, using a real synthetic bearer token with no API response stubs. The browser's report assertion intentionally fails on the observed runtime defect.
+The fixture begins with four verified historical matches, scores a full original-25-over prerequisite match through the actual delivery controls, checks four-match activation denial and five-match admin activation, then attempts three premium matches. Faults target completion capture in Game 1 and snapshot processing in Game 2. The API suite separately checks natural completion, restart/reconciliation, evidence, and populated downgrade refusal for School and Club.
 
-## Coverage and limits
+## Recorded validation
 
-| Approved requirement | Evidence | Limit / conclusion |
-|---|---|---|
-| T1/T2 exact Team, default-off, 4 insufficient/5 eligible, owner/admin activation | New School and Club API cases: default 403; org-owner enable denied; operator enable 200; four-match activation 409; five-match activation 200; coach activation denied; confirmed America/Barbados timezone | Existing history suite additionally covers 0/5+/timezone/DST/manipulation boundaries. |
-| T3/T4 three distinct automatic claims and duplicates | Real delivery and committed result requests; status 1/2/3; repeated result request does not charge; snapshot identities exactly 2–6, 3–7, 4–8 | New route journey complements real two-writer PostgreSQL test in existing trial suite. Result endpoint completion is tested; a full 25-over ball-by-ball natural finish is not rehearsed. |
-| T5 correction/refund/review | Existing migrated trial tests verify invalidated third report suppression, operator-only compensating reversal and independent replacement | New fault scenario observes missing capture becomes review_required; no invented recovery. |
-| T6 final report and retention | API 200 during exhaustion; immutable snapshot includes Game 3; exact +14-day GET 403 | **Live UI defect blocks report rendering without independent pilot grant.** |
-| T7 expiry, review clock and audited extension | Existing PostgreSQL tests include expiry during review, operator-only extension, expiry-gap and repeated-capture exclusion | No real time travel or production deadline extension. |
-| T8/T9 no reset and independent grant | Repeat activation and role/tenant regressions; new trial API works while pilot coach-report API is 403 | Enabling a pilot grant to hide the UI defect is not an acceptable workaround. |
-| Access/Free boundaries | Viewer 403, foreign user 404; operator revocation 403; committed results survive trial faults; Free Teams and statistics remain accessible | Separate Free browser case checks real Teams after exhaustion. |
-| Stale frontend responses | Existing focused Vue tests cover delayed success/failure after Team/context/role/membership changes | Mocked deferred-response tests, distinct from the real API browser reproduction. |
+| Check | Result and scope |
+|---|---|
+| Migrated PostgreSQL final API cases | **2 passed, 2 browser cases deselected**, 5 existing warnings. School and Club natural result, capture-fault restart, authorized reconciliation, unique claim/snapshot, Free result preservation and populated downgrade refusal passed. |
+| Focused migrated PostgreSQL regressions | **84 passed** across completion recovery, trial acceptance and Team Performance history. |
+| Focused Vue unit tests | **41 passed** for `OrganizationTeamPerformanceView.spec.ts`. |
+| Frontend/tooling | Frontend typecheck, production build, standalone Cypress TypeScript check, Ruff check/format and `git diff --check` passed. |
+| Existing PR CI at `a0802c87` | All required checks passed, including the full School Free PostgreSQL gate and deploy-validation parity. Any later commit needs its own CI result; green ordinary CI excludes the opt-in live browser cases. |
+| School final opt-in live browser | **0 passing, 2 failing**. The long case scored the full 300-ball prerequisite match, activated, completed Game 1, restarted/reconciled its capture fault to one claim and visible retained report, and completed Game 2. It stopped before Game 2 reconciliation because the monitor assertion expected `counts.failed > 0` but received 0; restricted PostgreSQL inspection found one `review_required` dispatch and only one claim. The strict Team selector case failed: `select[aria-label="Team"]` was absent. Game 3, exhaustion, retention deadline, Free scoring after revocation and application rollback were **not reached** in this browser run. |
+| Club final opt-in live browser | **0 passing, 2 failing**. The long case scored the full prerequisite match, activated, completed Game 1, restarted/reconciled its capture fault to one claim and visible retained report. During Game 2, after a successful next-over API response, the real scorer kept `submit-delivery` disabled until Cypress timed out. PostgreSQL showed that Game in progress with the new over started. The strict Team selector case again failed because `select[aria-label="Team"]` was absent. Game 2 completion/reconciliation, Game 3, exhaustion, retention deadline, Free scoring after revocation and application rollback were **not reached** in this browser run. |
 
-## Runtime findings and separately scoped remediation
+Earlier live attempts exposed harness timing races around next-over, innings and result presentation. The final harness waits for the visible next-over and innings controls, a stable completed-game snapshot, and the result on the viewer page. It no longer requires the transient `needs_new_innings` flag after the visible innings gate. These changes do not relax the Team-selection assertion or accept a missing claim/report. The final outcomes above are from the corrected harness. Raw local Cypress/API logs are private test artifacts and may contain synthetic authentication material; do not upload them without review.
 
-**R1 — [#646](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/646): retained report invisible for trial-only staff (live-pilot blocker).** In the actual browser, independent pilot Team listing returns 403, Free Team listing returns 200, exhausted trial status returns 200, and clicking the retained-report button fetches report JSON with HTTP 200. The report table never appears. `OrganizationTeamPerformanceView.vue` still gates the report section with `teamsOrganizationId === organizationId`; the Free-Team fallback does not set that pilot listing marker. Remediation requires a separately reviewed runtime/UI change distinguishing trial report presentation from pilot analytics authority, with a live browser regression for School and Club. Preserve the independent pilot grant and current membership/revocation guards. The opt-in browser assertion remains strict; it is not marked xfail or made to accept missing content.
+## Acceptance implications
 
-**R2 — [#647](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/647): missed capture recovery gap (operational blocker).** Injected capture failure leaves Free result HTTP 201 and persisted result HTTP 200, but no completion event. Later staff verification returns `verified: false` and review_required. There is no demonstrated trusted chronology source or supported automatic reconstruction path. Snapshot processing failure differs: a persisted completion event survives and verification atomically retries it once. Remediation should define a separately scoped durable completion/outbox/reconciliation design and operator review procedure against the approved chronology rules. Do not infer order from Game IDs, played dates or result timestamps, create ad-hoc consumption rows, or claim an extension supplies missing evidence.
+Merged [#646](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/646) / #648 addressed the earlier trial-only retained-report presentation failure. In the final runs, School and Club both displayed the first retained report without an independent pilot grant. Merged [#647](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/647) / #649 added the durable completion boundary and operator reconciliation. The migrated API tests and first live premium claim in each organization confirm restart recovery with one claim. The School Game 2 live monitor result was `review_required`, not the browser test's expected `failed`; no later recovery is claimed from that run. Investigate the exact dispatch state and source evidence before any pilot.
 
-**Known unrelated frontend failure.** `coachProPlusVideoSessionsModalRendering.spec.ts`, case “falls back to quick_results when deep_results is null,” expects “Quick analysis complete” but receives the in-progress message. This was recorded during #643; no video/AI code or tests are changed here. Focused Team Performance results must be distinguished from that failure.
+The live Team-selection failure remains [#651](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/651): trial-only staff with no independent pilot grant cannot choose the exact Team through the expected selector. The assertion remains enabled and strict for School and Club. Do not seed a pilot grant to make this pass; the grant is an independent entitlement.
 
-## Reproduction commands
+The Club disabled scoring control after an acknowledged over start requires investigation against the real scorer and snapshot state. No application or policy fix is included in this acceptance PR. The latest browser runs do not establish three valid consumptions, final rolling report, 14-day denial, Free scoring after revocation, or application rollback parity. The passing API/rollback tests establish those paths only at their stated API scope.
 
-Run only against disposable databases. The shared fixture truncates test data. Use a task-specific nonproduction `APP_SECRET_KEY` and the local test database URL; never substitute production credentials.
+An unrelated Coach Pro Plus unit case previously reported by this PR remains outside the Team Performance scope: the combined focused run had **56 passed, 1 known unrelated failure** (`coachProPlusVideoSessionsModalRendering.spec.ts`, quick-results fallback). The Team Performance-focused 41-unit pass above is the relevant local unit result.
+
+## Reproduction
+
+Use only disposable local databases and a task-specific synthetic secret. The fixture truncates test data; never point it at production. Upgrade each database to `20261018040000` first. Build each production Vue bundle against its matching loopback API; `dist/club` is the Club output directory. Provide an isolated pre-recovery checkout for the populated rollback guard.
 
 ```bash
 export APP_SECRET_KEY=issue644-synthetic-only
-export DATABASE_URL=postgresql+asyncpg://test:test@localhost:5433/issue644
 export PHASE7B_POSTGRES_MIGRATED_TESTS=1
+export ISSUE644_ROLLBACK_ROOT=/workspace/issue644pre
+export DATABASE_URL=postgresql+asyncpg://test:test@localhost:5433/issue644
 python -m alembic -c backend/alembic.ini upgrade head
-pytest backend/tests/test_organization_performance_trial_acceptance.py -q --tb=short
-# Build the real browser fixture against its loopback API first:
+pytest backend/tests/test_organization_performance_trial_final_acceptance.py -q -k 'not full_live' --tb=short
 VITE_API_BASE=http://127.0.0.1:8014 npm --prefix frontend run build-only
-# Run each live case in a separate process (isolates server/client event loops):
-ISSUE644_BROWSER=1 pytest backend/tests/test_organization_performance_trial_acceptance.py -q -k 'none and school' -x --tb=short
-ISSUE644_BROWSER=1 pytest backend/tests/test_organization_performance_trial_acceptance.py -q -k 'none and club' -x --tb=short
+ISSUE644_FINAL_BROWSER=1 ISSUE644_FINAL_API_PORT=8014 pytest backend/tests/test_organization_performance_trial_final_acceptance.py -q -k 'full_live and school' --tb=short
+
+# For Club, use a separate migrated issue644club database and a production
+# bundle in frontend/dist/club built with VITE_API_BASE=http://127.0.0.1:8015.
+DATABASE_URL=postgresql+asyncpg://test:test@localhost:5433/issue644club \
+  ISSUE644_FINAL_BROWSER=1 ISSUE644_FINAL_API_PORT=8015 \
+  pytest backend/tests/test_organization_performance_trial_final_acceptance.py -q -k 'full_live and club' --tb=short
 ```
 
-The opt-in runner requires Docker, `cypress/included:15.8.1`, installed frontend dependencies, available loopback ports 8014/3000 and the checkout under `/workspace` (mounted into the browser container). It writes synthetic browser logs into a unique private temporary directory printed by the fixture. Earlier reproduction logs were captured locally as `/tmp/issue644-browser-{school,club}.log`. Do not upload raw logs without checking for authentication material. Ordinary CI runs the API cases in the existing `test_organization_*.py` PostgreSQL gate; it skips live-browser fixture mode unless explicitly enabled. Ordinary School Free Cypress retains its intercepted tests and skips the live-only cases. An opt-in skip is not a passing live journey.
-
-Regression command, on the separate migrated `issue644reg` database:
-
-```bash
-pytest backend/tests/test_organization_team_performance_trial.py \
-  backend/tests/test_organization_team_performance.py \
-  backend/tests/test_team_performance_history.py \
-  backend/tests/test_team_performance_phases.py \
-  backend/tests/test_team_coach_report.py backend/tests/test_school_match_setup.py -q --tb=short
-npm --prefix frontend run type-check
-npm --prefix frontend run test:unit -- OrganizationTeamPerformanceView.spec.ts coachProPlusVideoSessionsModalRendering.spec.ts
-ruff check backend/tests/test_organization_performance_trial_acceptance.py
-ruff format --check backend/tests/test_organization_performance_trial_acceptance.py
-git diff --check
-```
-
-## Recorded results
-
-- Initial API rehearsal: 6/6 passed, School/Club × normal/snapshot-fault/capture-fault. The final fixture also checks a later Free result and statistics request after revocation.
-- Real browser: School 1 passed (Free Teams), 1 failed (retained report), 14 intercepted cases pending; Club the same. Totals: **2 passed, 2 failed, 28 pending**. Both report requests returned HTTP 200. These failures determine NO-GO and remain reproducible, without xfail or weakened assertions.
-- Focused Team Performance Vue tests: **28/28 passed**. Combined with the known Coach Pro Plus file: **43 passed, 1 failed** (44 total). The unrelated failure is recorded above.
-- Frontend typecheck and production build passed. Local configured pre-commit hooks all passed (Ruff, format, mypy, end-of-file, whitespace, private-key detection; YAML not applicable). `git diff --check` passed.
-- Broader migrated PostgreSQL regressions and required repository CI are reported with their final results in the linked PR; optional live-browser mode is explicitly excluded from green ordinary CI.
+The opt-in runner requires Docker, installed frontend dependencies, `cypress/included:15.8.1`, and free loopback ports 8014/3014/8016 (School) or 8015/3015/8017 (Club). It writes private browser logs to unique temporary directories. Ordinary CI deselects these cases; a skipped opt-in case is not a passing browser journey.
 
 ## Decision boundary
 
-A passing repository CI run verifies the ordinary gates; it cannot override R1's failing opt-in live journey or establish production readiness. Before GO, close R1 and R2 with separately approved fixes and rehearse their actual API/UI/scoring behavior, natural match completion, monitoring/support and immutable audit rollback. Obtain separate owner approval for named real Teams and a bounded pilot. This PR neither merges nor deploys any application and creates no production activation.
+Keep PR #650 in draft and the real pilot at **NO-GO**. Resolve and rerun #651 and the observed live browser blockers, then demonstrate all later UI/scoring, retention and rollback assertions. Require green CI on the reviewed commit, monitored recovery and support arrangements in the intended environment, and separate owner approval for named real Teams before any activation. This evidence does not authorize merging, deployment, billing or a real trial.

@@ -28,9 +28,8 @@ import uvicorn
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 
-from backend.services import game_completion_outbox
+from backend.services import game_completion_outbox, school_team_report_service
 from backend.services import organization_team_performance_trial_service as trials
-from backend.services import school_team_report_service
 from backend.sql_app import models
 from backend.tests.school_test_helpers import (
     add_membership,
@@ -475,6 +474,18 @@ class PilotAcceptance:
             ),
         }
         container_name = f"issue644-final-{self.kind}-{self.directory.name.rsplit('-', 1)[1]}"
+        xvfb = (
+            "Xvfb :98 -screen 0 1280x720x24 -nolisten tcp "
+            ">/tmp/issue644-final-xvfb.log 2>&1 & "
+            "xvfb_pid=$!; export DISPLAY=:98; "
+            if self.kind == "club"
+            else ""
+        )
+        cleanup = (
+            "trap 'kill $preview_pid $xvfb_pid 2>/dev/null || true' EXIT; "
+            if self.kind == "club"
+            else "trap 'kill $preview_pid 2>/dev/null || true' EXIT; "
+        )
         command = [
             docker,
             "run",
@@ -493,9 +504,9 @@ class PilotAcceptance:
             str(ROOT / "frontend"),
             "cypress/included:15.8.1",
             "-lc",
-            f"npm run preview -- --host 127.0.0.1 --port {UI_PORT} --strictPort "
+            f"{xvfb}npm run preview -- --host 127.0.0.1 --port {UI_PORT} --strictPort "
             f"--outDir {shlex.quote(str(BROWSER_DIST))} >/tmp/issue644-final-preview.log 2>&1 & "
-            "preview_pid=$!; trap 'kill $preview_pid 2>/dev/null || true' EXIT; "
+            f"preview_pid=$!; {cleanup}"
             "npx cypress run --config-file cypress.config.mjs "
             f"--config baseUrl=http://127.0.0.1:{UI_PORT},experimentalMemoryManagement=true,numTestsKeptInMemory=0 "
             "--spec cypress/e2e/school_club_trial_final_acceptance.cy.ts",

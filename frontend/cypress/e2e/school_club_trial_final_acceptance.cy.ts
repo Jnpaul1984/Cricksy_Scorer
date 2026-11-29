@@ -55,6 +55,21 @@ let API = 'http://127.0.0.1:8014';
         fixture.tokens = response.body.tokens;
       });
 
+    const waitForSnapshotFlag = (
+      game: string,
+      flag: 'is_game_over',
+      remaining = 30,
+    ): Cypress.Chainable =>
+      request('GET', `/games/${game}/snapshot`).then((response) => {
+        expect(response.status).to.eq(200);
+        if (response.body[flag] === true) return;
+        if (remaining === 0) {
+          expect(response.body[flag], `server eventually reports ${flag}`).to.eq(true);
+          return;
+        }
+        return cy.wait(500).then(() => waitForSnapshotFlag(game, flag, remaining - 1));
+      });
+
     const showTrial = (used: number) => {
       visit(`${prefix}/team-performance`);
       cy.contains(`Games used: ${used}. Games remaining: ${3 - used}.`).should('be.visible');
@@ -123,6 +138,14 @@ let API = 'http://127.0.0.1:8014';
     }
 
     function nextOver() {
+      // The scorer can open the modal after the delivery response resolves.
+      cy.get('body').should((body) => {
+        expect(
+          body.find('[data-testid="modal-start-over"], [data-testid="btn-open-start-over"]')
+            .length,
+          'the real scorer offers the next-over action',
+        ).to.be.greaterThan(0);
+      });
       cy.get('body').then((body) => {
         if (!body.find('[data-testid="modal-start-over"]').length) {
           cy.get('[data-testid="btn-open-start-over"]').click();
@@ -173,11 +196,7 @@ let API = 'http://127.0.0.1:8014';
           renewSessions();
           visit(`/game/${game}/scoring`);
         }
-        request('GET', `/games/${game}/snapshot`).then((response) => {
-          expect(response.body.needs_new_innings, 'server ends the complete first 25 overs').to.eq(
-            true,
-          );
-        });
+        cy.get('[data-testid="gate-innings"]').should('be.visible');
         cy.get('body').then((body) => {
           if (!body.find('[data-testid="modal-start-innings"]').length) {
             cy.get('[data-testid="btn-open-start-innings"]').click();
@@ -192,10 +211,12 @@ let API = 'http://127.0.0.1:8014';
         // Starting an innings also fetches its snapshot/ledger and starts the opening over.
         // Wait for that real operation before checking that delivery submission is enabled.
         cy.wait('@inningsOpeningOver').its('response.statusCode').should('eq', 200);
-        cy.get('[data-testid="modal-start-innings"]').should('not.exist');
+        cy.get('[data-testid="modal-start-innings"]', { timeout: 60000 }).should('not.exist');
         scoreInnings(fullSecond, 2);
-        cy.get('[data-testid="scoreboard-result-banner"]').should('be.visible');
+        waitForSnapshotFlag(game, 'is_game_over');
         cy.get('[data-testid="submit-delivery"]').should('be.disabled');
+        visit(`/view/${game}`);
+        cy.get('[data-testid="scoreboard-result-banner"]').should('be.visible');
         request('GET', `/games/${game}/results`).its('status').should('eq', 200);
         return control('/checkpoint', { game_id: game, full_second: fullSecond }).then(
           (response) => {

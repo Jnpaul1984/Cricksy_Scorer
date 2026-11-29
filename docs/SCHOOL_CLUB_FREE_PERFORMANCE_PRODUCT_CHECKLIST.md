@@ -768,7 +768,7 @@ This audit does not implement features; change runtime code/tests/migrations/dep
 
 ### Issue #644 operational acceptance
 
-The synthetic School/Club rehearsal and its limits are recorded in [acceptance evidence](TEAM_PERFORMANCE_TRIAL_ACCEPTANCE_EVIDENCE.md) and the [operator runbook](TEAM_PERFORMANCE_TRIAL_OPERATOR_RUNBOOK.md). This adds acceptance coverage, not commercial readiness. The recommendation is **NO-GO for a real pilot**: the live trial-only retained-report UI does not render the successful API response, and missing completion-capture recovery remains unresolved. No real trial activation is authorized by these tests.
+The synthetic School/Club rehearsal and its limits are recorded in [acceptance evidence](TEAM_PERFORMANCE_TRIAL_ACCEPTANCE_EVIDENCE.md) and the [operator runbook](TEAM_PERFORMANCE_TRIAL_OPERATOR_RUNBOOK.md). This adds acceptance coverage, not commercial readiness. Merged #648 repaired the earlier retained-report presentation gap, and merged #649 added durable completion recovery. The migrated API rehearsals pass, and the first retained report appears in both live browser journeys. The recommendation remains **NO-GO for a real pilot**: strict [#651](https://github.com/Jnpaul1984/Cricksy_Scorer/issues/651) Team selection fails in School and Club; the School long browser journey stops at a `review_required` versus `failed` dispatch-state assertion after Game 2; and the Club scorer keeps Submit disabled after a successful over start during Game 2. Later browser retention, Free and rollback checks were not reached. No real trial activation is authorized by these tests.
 
 ### Issue #647 durable recovery implementation
 
