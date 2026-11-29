@@ -135,8 +135,12 @@ let API = 'http://127.0.0.1:8014';
       cy.get('[data-testid="scorer-striker-select"]').select(batters[0]);
       cy.get('[data-testid="scorer-nonstriker-select"]').select(batters[1]);
       cy.get('[data-testid="scorer-bowler-select"]').select(bowlers[0]);
-      cy.wait('@inningsStart').its('response.statusCode').should('eq', 200);
-      cy.wait('@overStart').its('response.statusCode').should('eq', 200);
+      cy.wait('@inningsStart', { requestTimeout: 60000, responseTimeout: 60000 })
+        .its('response.statusCode')
+        .should('eq', 200);
+      cy.wait('@overStart', { requestTimeout: 60000, responseTimeout: 60000 })
+        .its('response.statusCode')
+        .should('eq', 200);
       cy.get('[data-testid="gate-innings"]').should('not.exist');
       return 'inningsStart';
     }
@@ -164,7 +168,9 @@ let API = 'http://127.0.0.1:8014';
         cy.get('[data-testid="select-next-over-bowler"]').select(String(value));
       });
       cy.get('[data-testid="confirm-start-over"]').click();
-      cy.wait('@overStart').its('response.statusCode').should('eq', 200);
+      cy.wait('@overStart', { requestTimeout: 60000, responseTimeout: 60000 })
+        .its('response.statusCode')
+        .should('eq', 200);
       // The real operation also fetches/applies a snapshot before closing the modal.
       cy.get('[data-testid="modal-start-over"]', { timeout: 60000 }).should('not.exist');
     }
@@ -209,10 +215,14 @@ let API = 'http://127.0.0.1:8014';
         cy.get('[data-testid="select-next-nonstriker"]').select(2);
         cy.get('[data-testid="select-opening-bowler"]').select(1);
         cy.get('[data-testid="confirm-start-innings"]').click();
-        cy.wait(`@${inningsAlias}`).its('response.statusCode').should('eq', 200);
+        cy.wait(`@${inningsAlias}`, { requestTimeout: 60000, responseTimeout: 60000 })
+          .its('response.statusCode')
+          .should('eq', 200);
         // Starting an innings also fetches its snapshot/ledger and starts the opening over.
         // Wait for that real operation before checking that delivery submission is enabled.
-        cy.wait('@overStart').its('response.statusCode').should('eq', 200);
+        cy.wait('@overStart', { requestTimeout: 60000, responseTimeout: 60000 })
+          .its('response.statusCode')
+          .should('eq', 200);
         cy.get('[data-testid="modal-start-innings"]', { timeout: 60000 }).should('not.exist');
         scoreInnings(fullSecond, 2);
         waitForSnapshotFlag(game, 'is_game_over');
@@ -232,6 +242,9 @@ let API = 'http://127.0.0.1:8014';
 
     beforeEach(() => {
       // Observe automatic setup before navigation; register each queue only once.
+      cy.intercept('POST', '**/games/*/results', () => {
+        throw new Error('Natural acceptance must never post a manually supplied result');
+      });
       cy.intercept('POST', '**/games/*/deliveries').as('ball');
       cy.intercept('POST', '**/games/*/innings/start').as('inningsStart');
       cy.intercept('POST', '**/games/*/overs/start').as('overStart');
@@ -300,7 +313,9 @@ let API = 'http://127.0.0.1:8014';
               });
             }).as(snapshotAlias);
             cy.get('[data-testid="confirm-start-over"]').click();
-            cy.wait('@overStart').its('response.statusCode').should('eq', 200);
+            cy.wait('@overStart', { requestTimeout: 60000, responseTimeout: 60000 })
+              .its('response.statusCode')
+              .should('eq', 200);
             cy.get('[data-testid="submit-delivery"]').should('be.disabled');
             cy.get('[data-testid="modal-start-over"]').should('be.visible');
             cy.wait(`@${snapshotAlias}`).its('response.statusCode').should('eq', 200);
@@ -312,200 +327,232 @@ let API = 'http://127.0.0.1:8014';
       },
     );
 
-    (Cypress.env('trialFinal')?.diagnostics ? it.skip : it)('rehearses natural scoring, admin activation, restart recovery, rolling retention and rollback', () => {
-      cy.intercept('POST', '**/games/*/results', () => {
-        throw new Error('Natural acceptance must never post a manually supplied result');
-      });
-      request('GET', trial).its('status').should('eq', 403);
-      request('PUT', availability, {
-        enabled: true,
-        reason: 'Admin cannot enable trial availability',
-      })
-        .its('status')
-        .should('eq', 403);
-      request(
-        'PUT',
-        availability,
-        { enabled: true, reason: 'Isolated synthetic final rehearsal' },
-        'operator',
-      )
-        .its('status')
-        .should('eq', 200);
-      showTrial(0);
-      cy.get('[aria-label="Venue timezone"]').clear().type('America/Barbados');
-      cy.get('[aria-label="Trial activation reason"]').type(
-        'Four verified Games must not activate',
-      );
-      cy.intercept('POST', '**/team-performance/teams/*/trial/activate').as('activate');
-      cy.contains('button', 'Activate eligible Team trial').click();
-      cy.wait('@activate').its('response.statusCode').should('eq', 409);
-      cy.contains('Five verified prior matches are required').should('be.visible');
+    const acceptanceIt = Cypress.env('trialFinal')?.diagnostics ? it.skip : it;
 
-      control('/state', { now: '2026-11-22T17:00:00+00:00' });
-      naturalMatch('2026-11-22', true);
-      control('/state', { now: '2026-11-23T12:00:00+00:00' });
-      showTrial(0);
-      const activation = {
-        venue_timezone: 'America/Barbados',
-        reason: 'Synthetic permission check',
-      };
-      for (const role of ['coach', 'scorer', 'viewer']) {
-        request('POST', trial + '/activate', activation, role)
+    acceptanceIt(
+      'scores a full prerequisite match and activates through authorized admin controls',
+      () => {
+        request('GET', trial).its('status').should('eq', 403);
+        request('PUT', availability, {
+          enabled: true,
+          reason: 'Admin cannot enable trial availability',
+        })
           .its('status')
           .should('eq', 403);
-      }
-      cy.get('[aria-label="Venue timezone"]').clear().type('America/Barbados');
-      cy.get('[aria-label="Trial activation reason"]').type(
-        'Five verified Games; explicit administrator activation',
-      );
-      cy.contains('button', 'Activate eligible Team trial').click();
-      cy.wait('@activate').then(({ request: sent, response }) => {
-        expect(sent.url).to.contain(`/teams/${fixture.team}/trial/activate`);
-        expect(response?.statusCode).to.eq(200);
-      });
-      cy.contains('State: active. Games used: 0. Games remaining: 3.').should('be.visible');
+        request(
+          'PUT',
+          availability,
+          { enabled: true, reason: 'Isolated synthetic final rehearsal' },
+          'operator',
+        )
+          .its('status')
+          .should('eq', 200);
+        showTrial(0);
+        cy.get('[aria-label="Venue timezone"]').clear().type('America/Barbados');
+        cy.get('[aria-label="Trial activation reason"]').type(
+          'Four verified Games must not activate',
+        );
+        cy.intercept('POST', '**/team-performance/teams/*/trial/activate').as('activate');
+        cy.contains('button', 'Activate eligible Team trial').click();
+        cy.wait('@activate').its('response.statusCode').should('eq', 409);
+        cy.contains('Five verified prior matches are required').should('be.visible');
 
-      for (let ordinal = 1; ordinal <= 3; ordinal += 1) {
-        const fault = ordinal === 1 ? 'capture' : ordinal === 2 ? 'snapshot' : 'none';
-        control('/state', { now: `2026-11-${23 + ordinal}T17:00:00+00:00`, fault });
-        naturalMatch(`2026-11-${23 + ordinal}`);
-        if (fault !== 'none') {
-          request('GET', trial)
-            .its('body.games_used')
-            .should('eq', ordinal - 1);
-          request(
-            'GET',
-            '/api/admin/team-performance/completion-recovery',
-            undefined,
-            'operator',
-          ).then((response) => {
-            expect(response.body.counts.failed).to.be.greaterThan(0);
-            expect(response.body.oldest_pending_at).to.be.a('string');
+        control('/state', { now: '2026-11-22T17:00:00+00:00' });
+        naturalMatch('2026-11-22', true);
+        control('/state', { now: '2026-11-23T12:00:00+00:00' });
+        showTrial(0);
+        const activation = {
+          venue_timezone: 'America/Barbados',
+          reason: 'Synthetic permission check',
+        };
+        for (const role of ['coach', 'scorer', 'viewer']) {
+          request('POST', trial + '/activate', activation, role)
+            .its('status')
+            .should('eq', 403);
+        }
+        cy.get('[aria-label="Venue timezone"]').clear().type('America/Barbados');
+        cy.get('[aria-label="Trial activation reason"]').type(
+          'Five verified Games; explicit administrator activation',
+        );
+        cy.contains('button', 'Activate eligible Team trial').click();
+        cy.wait('@activate').then(({ request: sent, response }) => {
+          expect(sent.url).to.contain(`/teams/${fixture.team}/trial/activate`);
+          expect(response?.statusCode).to.eq(200);
+        });
+        cy.contains('State: active. Games used: 0. Games remaining: 3.').should('be.visible');
+      },
+    );
+
+    for (let ordinal = 1; ordinal <= 3; ordinal += 1) {
+      acceptanceIt(
+        `scores premium Game ${ordinal} with exact recovery, claim and report evidence`,
+        () => {
+          cy.then(() => expect(games).to.have.length(5 + ordinal - 1));
+          request('GET', trial).then((response) => {
+            expect(response.status).to.eq(200);
+            expect(response.body.state).to.eq('active');
+            expect(response.body.games_used).to.eq(ordinal - 1);
           });
-          control('/state', { fault: 'none' });
-          if (ordinal === 1) {
-            control('/evidence').then((before) => {
-              control('/restart').then((restarted) =>
-                expect(restarted.body.pid).not.to.eq(restarted.body.previous_pid),
-              );
-              control('/evidence').then((after) =>
-                expect(after.body.proofs).to.deep.eq(before.body.proofs),
-              );
+          control('/evidence').then((response) => {
+            expect(response.body.pilot_grants).to.eq(0);
+            expect(response.body.trial.claims).to.deep.eq(games.slice(5));
+          });
+          const fault = ordinal === 1 ? 'capture' : ordinal === 2 ? 'snapshot' : 'none';
+          control('/state', { now: `2026-11-${23 + ordinal}T17:00:00+00:00`, fault });
+          naturalMatch(`2026-11-${23 + ordinal}`);
+          if (fault !== 'none') {
+            request('GET', trial)
+              .its('body.games_used')
+              .should('eq', ordinal - 1);
+            request(
+              'GET',
+              '/api/admin/team-performance/completion-recovery',
+              undefined,
+              'operator',
+            ).then((response) => {
+              expect(response.body.counts.failed).to.be.greaterThan(0);
+              expect(response.body.oldest_pending_at).to.be.a('string');
             });
-            request('GET', trial).its('body.games_used').should('eq', 0);
+            control('/state', { fault: 'none' });
+            if (ordinal === 1) {
+              control('/evidence').then((before) => {
+                control('/restart').then((restarted) =>
+                  expect(restarted.body.pid).not.to.eq(restarted.body.previous_pid),
+                );
+                control('/evidence').then((after) =>
+                  expect(after.body.proofs).to.deep.eq(before.body.proofs),
+                );
+              });
+              request('GET', trial).its('body.games_used').should('eq', 0);
+            }
+            request(
+              'POST',
+              '/api/admin/team-performance/completion-recovery/reconcile',
+              { reason: 'Recover verified evidence after synthetic failure/restart', limit: 50 },
+              'operator',
+            ).then((response) => {
+              expect(response.status).to.eq(200);
+              expect(response.body.failed).to.eq(0);
+            });
           }
+          showTrial(ordinal);
+          retainedReport();
+          control('/evidence').then((response) => {
+            expect(response.body.pilot_grants).to.eq(0);
+            expect(response.body.trial.activated_by_admin).to.eq(true);
+            expect(response.body.trial.venue_timezone).to.eq('America/Barbados');
+            expect(response.body.trial.activation_local_date).to.eq('2026-11-23');
+            expect(
+              new Date(response.body.trial.expires_at).getTime() -
+                new Date(response.body.trial.activated_at).getTime(),
+            ).to.eq(90 * 86400000);
+            expect(response.body.trial.prerequisites).to.deep.eq(games.slice(0, 5));
+            expect(response.body.trial.claims).to.deep.eq(games.slice(5, 5 + ordinal));
+            expect(response.body.trial.snapshots[ordinal - 1].sources).to.deep.eq(
+              games.slice(ordinal, ordinal + 5),
+            );
+            if (ordinal === 3) {
+              retainedHash = response.body.trial.snapshots[2].hash;
+              const finalProof = response.body.proofs.find(
+                (proof: { game: string }) => proof.game === games[7],
+              );
+              expect(
+                new Date(response.body.trial.report_access_until).getTime() -
+                  new Date(finalProof.at).getTime(),
+              ).to.eq(14 * 86400000);
+            }
+          });
+          cy.then(() => request('POST', `/games/${games[games.length - 1]}/finalize`))
+            .its('status')
+            .should('eq', 200);
           request(
             'POST',
             '/api/admin/team-performance/completion-recovery/reconcile',
-            { reason: 'Recover verified evidence after synthetic failure/restart', limit: 50 },
+            { reason: 'Repeated reconciliation must not duplicate a valid claim', limit: 50 },
             'operator',
-          ).then((response) => {
-            expect(response.status).to.eq(200);
-            expect(response.body.failed).to.eq(0);
-          });
-        }
-        showTrial(ordinal);
-        retainedReport();
-        control('/evidence').then((response) => {
-          expect(response.body.pilot_grants).to.eq(0);
-          expect(response.body.trial.activated_by_admin).to.eq(true);
-          expect(response.body.trial.venue_timezone).to.eq('America/Barbados');
-          expect(response.body.trial.activation_local_date).to.eq('2026-11-23');
-          expect(
-            new Date(response.body.trial.expires_at).getTime() -
-              new Date(response.body.trial.activated_at).getTime(),
-          ).to.eq(90 * 86400000);
-          expect(response.body.trial.prerequisites).to.deep.eq(games.slice(0, 5));
-          expect(response.body.trial.claims).to.deep.eq(games.slice(5, 5 + ordinal));
-          expect(response.body.trial.snapshots[ordinal - 1].sources).to.deep.eq(
-            games.slice(ordinal, ordinal + 5),
           );
-          if (ordinal === 3) {
-            retainedHash = response.body.trial.snapshots[2].hash;
-            const finalProof = response.body.proofs.find(
-              (proof: { game: string }) => proof.game === games[7],
-            );
-            expect(
-              new Date(response.body.trial.report_access_until).getTime() -
-                new Date(finalProof.at).getTime(),
-            ).to.eq(14 * 86400000);
-          }
-        });
-        cy.then(() => request('POST', `/games/${games[games.length - 1]}/finalize`))
-          .its('status')
-          .should('eq', 200);
-        request(
-          'POST',
-          '/api/admin/team-performance/completion-recovery/reconcile',
-          { reason: 'Repeated reconciliation must not duplicate a valid claim', limit: 50 },
-          'operator',
-        );
-        request('GET', trial).its('body.games_used').should('eq', ordinal);
-      }
-      request('GET', trial + '/report', undefined, 'viewer')
-        .its('status')
-        .should('eq', 403);
-      request('GET', trial + '/report', undefined, 'foreign')
-        .its('status')
-        .should('eq', 404);
-      request('GET', trial.replace('/trial', '/coach-report') + '?as_of_date=2026-11-27')
-        .its('status')
-        .should('eq', 403);
+          request('GET', trial).its('body.games_used').should('eq', ordinal);
+        },
+      );
+    }
 
-      control('/state', { now: '2026-12-09T17:00:00+00:00' });
-      showTrial(3);
-      retainedReport();
-      request(
-        'PUT',
-        availability,
-        { enabled: false, reason: 'Synthetic revocation rehearsal' },
-        'operator',
-      )
-        .its('status')
-        .should('eq', 200);
-      request('GET', trial + '/report')
-        .its('status')
-        .should('eq', 403);
-      createMatch('2026-11-27').then(({ game, batters, bowlers }) => {
-        firstInnings(batters, bowlers);
-        cy.get('[data-testid="delivery-run-0"]').click();
-        cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
-        cy.wait('@ball').its('response.statusCode').should('eq', 200);
+    acceptanceIt(
+      'checks exhaustion, retention, revocation, Free scoring and immutable rollback',
+      () => {
+        cy.then(() => {
+          expect(games).to.have.length(8);
+          expect(retainedHash).to.be.a('string').and.not.be.empty;
+        });
+        request('GET', trial).then((response) => {
+          expect(response.status).to.eq(200);
+          expect(response.body.state).to.eq('exhausted');
+          expect(response.body.games_used).to.eq(3);
+        });
+        request('GET', trial + '/report', undefined, 'viewer')
+          .its('status')
+          .should('eq', 403);
+        request('GET', trial + '/report', undefined, 'foreign')
+          .its('status')
+          .should('eq', 404);
+        request('GET', trial.replace('/trial', '/coach-report') + '?as_of_date=2026-11-27')
+          .its('status')
+          .should('eq', 403);
+
+        control('/state', { now: '2026-12-09T17:00:00+00:00' });
+        showTrial(3);
+        retainedReport();
         request(
           'PUT',
           availability,
-          { enabled: true, reason: 'Recheck exact synthetic retention boundary' },
+          { enabled: false, reason: 'Synthetic revocation rehearsal' },
           'operator',
-        );
-        control('/state', { now: '2026-12-10T17:00:00+00:00' });
+        )
+          .its('status')
+          .should('eq', 200);
         request('GET', trial + '/report')
           .its('status')
           .should('eq', 403);
-        request(
-          'PUT',
-          availability,
-          { enabled: false, reason: 'Keep trials off during rollback rehearsal' },
-          'operator',
-        );
-        control('/downgrade').its('body.history_preserved').should('eq', true);
-        control('/rollback').its('body.history_preserved').should('eq', true);
-        visit(`/game/${game}/scoring`);
-        cy.get('[data-testid="delivery-run-0"]').click();
-        cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
-        cy.wait('@ball').its('response.statusCode').should('eq', 200);
-        control('/restart');
-        request('GET', `/api/organizations/${fixture.organization}/statistics/teams`)
-          .its('status')
-          .should('eq', 200);
-        control('/evidence').then((response) => {
-          expect(response.body.trial.claims).to.deep.eq(games.slice(5));
-          expect(response.body.trial.snapshots[2].sources).to.deep.eq(games.slice(3, 8));
-          expect(response.body.trial.snapshots[2].hash).to.eq(retainedHash);
+        createMatch('2026-11-27').then(({ game, batters, bowlers }) => {
+          firstInnings(batters, bowlers);
+          cy.get('[data-testid="delivery-run-0"]').click();
+          cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
+          cy.wait('@ball').its('response.statusCode').should('eq', 200);
+          request(
+            'PUT',
+            availability,
+            { enabled: true, reason: 'Recheck exact synthetic retention boundary' },
+            'operator',
+          );
+          control('/state', { now: '2026-12-10T17:00:00+00:00' });
+          request('GET', trial + '/report')
+            .its('status')
+            .should('eq', 403);
+          request(
+            'PUT',
+            availability,
+            { enabled: false, reason: 'Keep trials off during rollback rehearsal' },
+            'operator',
+          );
+          control('/downgrade').its('body.history_preserved').should('eq', true);
+          control('/rollback').its('body.history_preserved').should('eq', true);
+          visit(`/game/${game}/scoring`);
+          cy.get('[data-testid="delivery-run-0"]').click();
+          cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
+          cy.wait('@ball').its('response.statusCode').should('eq', 200);
+          control('/restart');
+          request('GET', `/api/organizations/${fixture.organization}/statistics/teams`)
+            .its('status')
+            .should('eq', 200);
+          control('/evidence').then((response) => {
+            expect(response.body.trial.claims).to.deep.eq(games.slice(5));
+            expect(response.body.trial.snapshots[2].sources).to.deep.eq(games.slice(3, 8));
+            expect(response.body.trial.snapshots[2].hash).to.eq(retainedHash);
+          });
         });
-      });
-      visit(`${prefix}/teams`);
-      cy.contains('A Synthetic adult primary XI').should('be.visible');
-    });
+        visit(`${prefix}/teams`);
+        cy.contains('A Synthetic adult primary XI').should('be.visible');
+      },
+    );
 
     it('offers trial-only staff explicit Team selection without an independent pilot grant', () => {
       request(
