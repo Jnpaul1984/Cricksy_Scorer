@@ -1359,7 +1359,14 @@ async def reconcile_completions(
                 models.GameCompletionDispatch.state.in_({"pending", "failed", "review_required"}),
                 models.GameCompletionDispatch.evidence_id.not_in(seen),
             )
-            .order_by(models.GameCompletionEvidence.occurred_at, models.GameCompletionEvidence.id)
+            # Retry fairness is separate from verified Game chronology. The trial
+            # processor still projects earlier proof before considering a claim.
+            .order_by(
+                models.GameCompletionDispatch.attempts,
+                models.GameCompletionDispatch.last_attempt_at.asc().nulls_first(),
+                models.GameCompletionEvidence.occurred_at,
+                models.GameCompletionEvidence.id,
+            )
             .limit(1)
             .with_for_update(skip_locked=True, of=models.GameCompletionDispatch)
         )

@@ -631,3 +631,131 @@ def test_reactivation_cannot_retroactively_charge_game_completed_while_team_arch
     verified = school_client.post(base + f"/verify?game_id={game.id}", headers=owner.headers)
     assert verified.status_code == 200 and verified.json() == {"verified": False}
     assert school_client.get(base, headers=owner.headers).json()["games_used"] == 0
+
+
+@pytest.mark.parametrize("blocked_state", ["failed", "review_required"])
+def test_bounded_recovery_does_not_starve_pending_games_behind_blocked_work(
+    school_client, monkeypatch, case, blocked_state
+):
+    owner, operator, _, org, team, base, clock = case()
+
+    def reconcile(limit):
+        response = school_client.post(
+            RECOVERY + "/reconcile",
+            headers=operator.headers,
+            json={"reason": "Bounded recovery fairness rehearsal", "limit": limit},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    reconcile(100)
+    assert (
+        school_client.post(
+            base + "/revoke", headers=operator.headers, json={"reason": "Synthetic revocation"}
+        ).status_code
+        == 200
+    )
+    clock["now"] += dt.timedelta(hours=5)
+    _, blocked_game = asyncio.run(
+        _make_game(school_client, org["id"], owner.id, clock["now"].date(), team, complete=False)
+    )
+    original_recorder = trials.record_completion_events
+    if blocked_state == "failed":
+
+        async def fail_blocked_game(db, *, game_id, trial_id_filter=None):
+            if game_id == blocked_game.id:
+                raise RuntimeError("Persistent synthetic capture fault")
+            return await original_recorder(db, game_id=game_id, trial_id_filter=trial_id_filter)
+
+        monkeypatch.setattr(trials, "record_completion_events", fail_blocked_game)
+    assert (
+        school_client.post(
+            f"/games/{blocked_game.id}/results",
+            headers=owner.headers,
+            json={"match_id": blocked_game.id, "team_a_score": 20, "team_b_score": 10},
+        ).status_code
+        == 201
+    )
+
+    async def another_ready_team():
+        another = None
+        for day in range(18, 23):
+            another, _ = await _make_game(
+                school_client, org["id"], owner.id, dt.date(2026, 11, day), another
+            )
+        return another
+
+    another = asyncio.run(another_ready_team())
+    clock["now"] += dt.timedelta(hours=1)
+    another_base = f'/api/organizations/{org["id"]}/team-performance/teams/{another.id}/trial'
+    assert (
+        school_client.post(
+            another_base + "/activate",
+            headers=owner.headers,
+            json={"venue_timezone": "Etc/UTC", "reason": "Independent synthetic Team"},
+        ).status_code
+        == 200
+    )
+    reconcile(100)
+
+    async def defer_dispatch(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(trials, "handle_completed_game_after_free_commit", defer_dispatch)
+    game, response = complete(school_client, owner, org, another, clock, day=2)
+    assert response.status_code == 201, response.text
+    assert reconcile(1) == {"processed": 1, "failed": 0, "review_required": 0}
+    assert school_client.get(another_base, headers=owner.headers).json()["games_used"] == 1
+    assert reconcile(1)[blocked_state] == 1
+    assert school_client.get(another_base, headers=owner.headers).json()["games_used"] == 1
+
+    async def inspect():
+        async with school_client.session_maker() as db:
+            claims = (await db.scalars(select(models.TeamPerformanceTrialConsumption))).all()
+            assert [claim.game_id for claim in claims] == [game.id]
+
+    asyncio.run(inspect())
+
+
+def test_retry_priority_preserves_original_completion_order(school_client, monkeypatch, case):
+    owner, operator, _, org, team, base, clock = case()
+
+    def reconcile(limit):
+        response = school_client.post(
+            RECOVERY + "/reconcile",
+            headers=operator.headers,
+            json={"reason": "Recover original chronology despite retry priority", "limit": limit},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    reconcile(100)
+    original_recorder = trials.record_completion_events
+    monkeypatch.setattr(trials, "record_completion_events", fail_capture)
+    earlier, response = complete(school_client, owner, org, team, clock)
+    assert response.status_code == 201
+    monkeypatch.setattr(trials, "record_completion_events", original_recorder)
+
+    async def defer_dispatch(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(trials, "handle_completed_game_after_free_commit", defer_dispatch)
+    later, response = complete(school_client, owner, org, team, clock, day=2)
+    assert response.status_code == 201
+    assert reconcile(1) == {"processed": 1, "failed": 0, "review_required": 0}
+    assert school_client.get(base, headers=owner.headers).json()["games_used"] == 2
+
+    async def inspect():
+        async with school_client.session_maker() as db:
+            claims = (
+                await db.scalars(
+                    select(models.TeamPerformanceTrialConsumption)
+                    .join(models.TeamPerformanceTrialCompletion)
+                    .order_by(models.TeamPerformanceTrialCompletion.completed_at)
+                )
+            ).all()
+            assert [claim.game_id for claim in claims] == [earlier.id, later.id]
+
+    asyncio.run(inspect())
+    assert reconcile(1) == {"processed": 1, "failed": 0, "review_required": 0}
+    assert school_client.get(base, headers=owner.headers).json()["games_used"] == 2
