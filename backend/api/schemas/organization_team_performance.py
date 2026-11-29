@@ -187,3 +187,8 @@ class TeamTrialReviewCommand(BaseModel):
 class TeamTrialExtensionCommand(BaseModel):
     new_expires_at: dt.datetime
     reason: str = Field(min_length=1, max_length=2000)
+
+
+class CompletionRecoveryCommand(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(default=50, ge=1, le=100)

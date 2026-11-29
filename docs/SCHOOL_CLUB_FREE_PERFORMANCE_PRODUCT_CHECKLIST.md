@@ -769,3 +769,7 @@ This audit does not implement features; change runtime code/tests/migrations/dep
 ### Issue #644 operational acceptance
 
 The synthetic School/Club rehearsal and its limits are recorded in [acceptance evidence](TEAM_PERFORMANCE_TRIAL_ACCEPTANCE_EVIDENCE.md) and the [operator runbook](TEAM_PERFORMANCE_TRIAL_OPERATOR_RUNBOOK.md). This adds acceptance coverage, not commercial readiness. The recommendation is **NO-GO for a real pilot**: the live trial-only retained-report UI does not render the successful API response, and missing completion-capture recovery remains unresolved. No real trial activation is authorized by these tests.
+
+### Issue #647 durable recovery implementation
+
+The [completion recovery design and owner-approved transaction boundary](TEAM_PERFORMANCE_COMPLETION_RECOVERY.md) records atomic Game/evidence persistence, independent trial dispatch, bounded platform-operator reconciliation and immutable recovery audit. The [operator runbook](TEAM_PERFORMANCE_TRIAL_OPERATOR_RUNBOOK.md) describes monitoring, restart recovery and review-only handling for legacy missing proof. These are implementation-PR capabilities; no real trial activation, deployed alerting, commercial readiness or live-pilot GO is implied. Exact validation evidence is recorded in the linked implementation PR.

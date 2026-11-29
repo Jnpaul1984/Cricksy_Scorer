@@ -9,6 +9,7 @@ import uuid
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from backend.services import game_completion_outbox
 from backend.services.organization_service import (
     OrganizationServiceError,
     get_organization_for_member,
@@ -66,7 +67,11 @@ def _source_dict(source: SelectedReadinessSource) -> dict[str, object]:
 
 async def _operator(db: AsyncSession, user_id: str) -> models.User:
     user = await db.scalar(
-        select(models.User).where(models.User.id == user_id, models.User.is_active.is_(True))
+        select(models.User).where(
+            models.User.id == user_id,
+            models.User.is_active.is_(True),
+            models.User.is_superuser.is_(True),
+        )
     )
     if user is None or not user.is_superuser:
         raise TeamPerformanceAccessError(403, "Trial management is unavailable")
@@ -200,7 +205,7 @@ async def set_trial_availability(
     status = "enabled" if enabled else "revoked"
     if row is not None and row.status == status:
         return row
-    now = _now()
+    now = await game_completion_outbox.completion_time(db)
     if row is None:
         row = models.TeamPerformanceTrialAvailability(
             organization_id=organization_id,
@@ -247,7 +252,22 @@ async def activate_trial(
         zone = ZoneInfo(venue_timezone)
     except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
         raise TrialTransitionError("A valid IANA venue timezone is required") from exc
-    now = _now()
+    await db.execute(
+        select(models.Organization.id)
+        .where(
+            models.Organization.id == organization_id,
+        )
+        .with_for_update()
+    )
+    # Lock the Team row to serialize first activation before the unique constraint.
+    team = await db.scalar(
+        select(models.Team)
+        .where(models.Team.id == team_id, models.Team.organization_id == organization_id)
+        .with_for_update()
+    )
+    if team is None or team.status != "active":
+        raise TeamPerformanceAccessError(404, "Team not found")
+    now = await game_completion_outbox.completion_time(db)
     local_date = now.astimezone(zone).date()
     from backend.services.school_team_readiness_service import (
         TeamReadinessRequest,
@@ -266,14 +286,6 @@ async def activate_trial(
     )
     if readiness.state != "ready" or len(readiness.selected_sources) != 5:
         raise TrialTransitionError("Five verified prior matches are required")
-    # Lock the Team row to serialize first activation before the unique constraint.
-    team = await db.scalar(
-        select(models.Team)
-        .where(models.Team.id == team_id, models.Team.organization_id == organization_id)
-        .with_for_update()
-    )
-    if team is None or team.status != "active":
-        raise TeamPerformanceAccessError(404, "Team not found")
     existing = await db.scalar(
         select(models.TeamPerformanceTrial.id).where(
             models.TeamPerformanceTrial.organization_id == organization_id,
@@ -336,6 +348,15 @@ async def _current_source(
         or game.match_purpose != "official"
     ):
         return None
+    proof = await db.scalar(
+        select(models.GameCompletionEvidence).where(
+            models.GameCompletionEvidence.game_id == game_id,
+        )
+    )
+    if proof is not None and proof.evidence.get(
+        "attribution_digest"
+    ) != game_completion_outbox.attribution_digest(game):
+        return None
     if game.match_type != "limited" or game.days_limit is not None or game.match_rules is not None:
         return None
     if (
@@ -388,9 +409,14 @@ async def _valid_consumptions(
     rows = (
         await db.scalars(
             select(models.TeamPerformanceTrialConsumption)
+            .join(
+                models.TeamPerformanceTrialCompletion,
+                models.TeamPerformanceTrialCompletion.id
+                == models.TeamPerformanceTrialConsumption.completion_event_id,
+            )
             .where(models.TeamPerformanceTrialConsumption.trial_id == trial_id)
             .order_by(
-                models.TeamPerformanceTrialConsumption.recorded_at,
+                models.TeamPerformanceTrialCompletion.completed_at,
                 models.TeamPerformanceTrialConsumption.id,
             )
         )
@@ -481,85 +507,102 @@ async def trial_status(
     }
 
 
+async def _deadline_at(
+    db: AsyncSession,
+    trial: models.TeamPerformanceTrial,
+    occurred_at: dt.datetime,
+) -> dt.datetime:
+    # The first later extension records the deadline in force before that change.
+    later = await db.scalar(
+        select(models.TeamPerformanceTrialEvent)
+        .where(
+            models.TeamPerformanceTrialEvent.trial_id == trial.id,
+            models.TeamPerformanceTrialEvent.kind == "extended",
+            models.TeamPerformanceTrialEvent.recorded_at >= occurred_at,
+        )
+        .order_by(models.TeamPerformanceTrialEvent.recorded_at)
+        .limit(1)
+    )
+    if later is not None:
+        return _utc(dt.datetime.fromisoformat(later.evidence["old_expires_at"]))
+    return _utc(trial.expires_at)
+
+
 async def record_completion_events(
     db: AsyncSession,
     *,
     game_id: str,
+    trial_id_filter: str | None = None,
 ) -> list[models.TeamPerformanceTrialCompletion]:
-    """Call after Free commit; a failure must be caught by the scoring boundary."""
-    game = await db.scalar(select(models.Game).where(models.Game.id == game_id))
-    if game is None or game.status != models.GameStatus.completed:
+    """Project only atomically saved evidence; never invent a completion time."""
+    proof = await db.scalar(
+        select(models.GameCompletionEvidence).where(
+            models.GameCompletionEvidence.game_id == game_id,
+        )
+    )
+    if proof is None:
         return []
-    from backend.services.school_team_readiness_service import _source
-
-    scopes = {_source(side) for side in (game.team_a, game.team_b)}
-    now = _now()
+    scopes = {(scope["organization_id"], scope["team_id"]) for scope in proof.scopes}
     trials = (
         await db.scalars(
-            select(models.TeamPerformanceTrial).where(
-                models.TeamPerformanceTrial.organization_id.in_({org for org, _ in scopes if org}),
-                models.TeamPerformanceTrial.team_id.in_({team for _, team in scopes if team}),
+            select(models.TeamPerformanceTrial)
+            .where(
+                models.TeamPerformanceTrial.organization_id.in_({org for org, _ in scopes}),
+                models.TeamPerformanceTrial.team_id.in_({team for _, team in scopes}),
                 models.TeamPerformanceTrial.state == "active",
-                models.TeamPerformanceTrial.expires_at > now,
+                (models.TeamPerformanceTrial.id == trial_id_filter) if trial_id_filter else True,
+                models.TeamPerformanceTrial.activated_at < proof.occurred_at,
             )
+            .order_by(models.TeamPerformanceTrial.id)
+            .with_for_update()
         )
     ).all()
-    result: list[models.TeamPerformanceTrialCompletion] = []
+    result = []
     for trial in trials:
         if (trial.organization_id, trial.team_id) not in scopes:
             continue
-        available = await db.scalar(
+        if _utc(proof.occurred_at) >= await _deadline_at(db, trial, proof.occurred_at):
+            continue
+        current = await db.scalar(
             select(models.TeamPerformanceTrialAvailability.status).where(
-                models.TeamPerformanceTrialAvailability.organization_id == trial.organization_id
+                models.TeamPerformanceTrialAvailability.organization_id == trial.organization_id,
             )
         )
-        if available != "enabled":
+        history = (
+            await db.scalars(
+                select(models.TeamPerformanceTrialAvailabilityEvent)
+                .where(
+                    models.TeamPerformanceTrialAvailabilityEvent.organization_id
+                    == trial.organization_id,
+                    models.TeamPerformanceTrialAvailabilityEvent.recorded_at <= proof.occurred_at,
+                )
+                .order_by(models.TeamPerformanceTrialAvailabilityEvent.recorded_at.desc())
+                .limit(2)
+            )
+        ).all()
+        if current != "enabled" or not history or history[0].status != "enabled":
             continue
+        if (
+            len(history) == 2
+            and history[0].recorded_at == history[1].recorded_at
+            and history[0].status != history[1].status
+        ):
+            continue  # Conflicting boundary evidence cannot establish authorization.
         existing = await db.scalar(
             select(models.TeamPerformanceTrialCompletion).where(
                 models.TeamPerformanceTrialCompletion.trial_id == trial.id,
                 models.TeamPerformanceTrialCompletion.game_id == game_id,
             )
         )
-        if existing is not None:
-            result.append(existing)
-            continue
-        latest_extension = await db.scalar(
-            select(models.TeamPerformanceTrialEvent)
-            .where(
-                models.TeamPerformanceTrialEvent.trial_id == trial.id,
-                models.TeamPerformanceTrialEvent.kind == "extended",
+        if existing is None:
+            existing = models.TeamPerformanceTrialCompletion(
+                trial_id=trial.id,
+                game_id=game_id,
+                completed_at=proof.occurred_at,
+                evidence={**proof.evidence, "completion_evidence_id": proof.id},
             )
-            .order_by(models.TeamPerformanceTrialEvent.recorded_at.desc())
-            .limit(1)
-        )
-        if latest_extension is not None:
-            extension_time = _utc(latest_extension.recorded_at)
-            if (
-                game.actual_played_date is None
-                or game.actual_played_date
-                <= extension_time.astimezone(ZoneInfo(trial.venue_timezone)).date()
-            ):
-                # No immutable Game completion timestamp survives a missed capture.
-                # Keep earlier and same-local-day Games out of a later extension.
-                continue
-        event = models.TeamPerformanceTrialCompletion(
-            trial_id=trial.id,
-            game_id=game_id,
-            completed_at=now,
-            evidence={
-                "played_date": game.actual_played_date.isoformat()
-                if game.actual_played_date
-                else None,
-                "played_date_trust_state": game.played_date_trust_state,
-                "metadata_revision": game.team_performance_metadata_revision,
-                "ledger_digest": _digest(game.deliveries),
-                "status": game.status.value,
-                "original_overs_limit": game.original_overs_limit,
-            },
-        )
-        db.add(event)
-        result.append(event)
+            db.add(existing)
+        result.append(existing)
     await db.flush()
     return result
 
@@ -596,6 +639,25 @@ async def process_completion_event(
     )
     if trial is None:
         return
+    from backend.services.game_completion_outbox import completion_scope_clause
+
+    pending_proofs = (
+        await db.scalars(
+            select(models.GameCompletionEvidence)
+            .where(
+                completion_scope_clause(trial.organization_id, trial.team_id),
+                models.GameCompletionEvidence.occurred_at > trial.activated_at,
+                models.GameCompletionEvidence.occurred_at <= event.completed_at,
+            )
+            .order_by(models.GameCompletionEvidence.occurred_at, models.GameCompletionEvidence.id)
+            .limit(251)
+        )
+    ).all()
+    if len(pending_proofs) > 250:
+        await _review(db, trial, event, "Completion evidence workload is too large")
+        return
+    for proof in pending_proofs:
+        await record_completion_events(db, game_id=proof.game_id, trial_id_filter=trial.id)
     earlier = (
         await db.scalars(
             select(models.TeamPerformanceTrialCompletion)
@@ -657,7 +719,7 @@ async def _process_for_trial(
         return
     if event.completed_at is None or _utc(event.completed_at) <= _utc(trial.activated_at):
         return
-    if _utc(event.completed_at) >= _utc(trial.expires_at):
+    if _utc(event.completed_at) >= await _deadline_at(db, trial, event.completed_at):
         return
     available = await db.scalar(
         select(models.TeamPerformanceTrialAvailability.status).where(
@@ -706,6 +768,23 @@ async def _process_for_trial(
         or current["ledger_digest"] != event.evidence.get("ledger_digest")
     ):
         await _review(db, trial, event, "Completion evidence changed after the event")
+        return
+    tied = (
+        await db.scalars(
+            select(models.GameCompletionEvidence)
+            .where(
+                models.GameCompletionEvidence.occurred_at == event.completed_at,
+                models.GameCompletionEvidence.game_id != event.game_id,
+            )
+            .limit(251)
+        )
+    ).all()
+    if len(tied) > 250 or any(
+        {"organization_id": trial.organization_id, "team_id": trial.team_id} in proof.scopes
+        and proof.evidence.get("original_overs_limit") == 25
+        for proof in tied
+    ):
+        await _review(db, trial, event, "Trusted completion times are tied; order needs review")
         return
     played_date = dt.date.fromisoformat(str(current["played_date"]))
     if played_date < trial.activation_local_date:
@@ -954,6 +1033,14 @@ async def extend_trial_for_system_fault(
     audit_reason = _reason(reason)
     if new_expires_at.tzinfo is None:
         raise TrialTransitionError("Extension timestamp requires a timezone")
+    await db.execute(
+        select(models.Organization.id)
+        .where(
+            models.Organization.id == organization_id,
+        )
+        .with_for_update()
+    )
+    now = await game_completion_outbox.completion_time(db)
     trial = await db.scalar(
         select(models.TeamPerformanceTrial)
         .where(
@@ -965,7 +1052,7 @@ async def extend_trial_for_system_fault(
     if trial is None or trial.state == "revoked":
         raise TrialTransitionError("Trial cannot be extended")
     previous = _utc(trial.expires_at)
-    if _utc(new_expires_at) <= max(previous, _now()):
+    if _utc(new_expires_at) <= max(previous, now):
         raise TrialTransitionError("Extension must move the deadline into the future")
     trial.expires_at = _utc(new_expires_at)
     if trial.state == "expired":
@@ -982,7 +1069,7 @@ async def extend_trial_for_system_fault(
                 "new_expires_at": _utc(new_expires_at).isoformat(),
                 "verified_system_fault": True,
             },
-            recorded_at=_now(),
+            recorded_at=now,
         )
     )
     await db.flush()
@@ -1012,6 +1099,15 @@ async def request_trial_verification(
         _source(game.team_b),
     }:
         raise TeamPerformanceAccessError(404, "Game not found")
+    scoped_trial_id = await db.scalar(
+        select(models.TeamPerformanceTrial.id).where(
+            models.TeamPerformanceTrial.organization_id == organization_id,
+            models.TeamPerformanceTrial.team_id == team_id,
+        )
+    )
+    if scoped_trial_id is None:
+        raise TrialTransitionError("Trial not found")
+    await record_completion_events(db, game_id=game_id, trial_id_filter=scoped_trial_id)
     event = await db.scalar(
         select(models.TeamPerformanceTrialCompletion).where(
             models.TeamPerformanceTrialCompletion.trial_id
@@ -1141,38 +1237,166 @@ async def retained_trial_report(
     return snapshot.report
 
 
+async def _dispatch_completion(
+    db: AsyncSession,
+    dispatch: models.GameCompletionDispatch,
+    *,
+    operator_user_id: str | None,
+    reason: str,
+) -> str:
+    proof = await db.get(models.GameCompletionEvidence, dispatch.evidence_id)
+    if proof is None:
+        raise TrialTransitionError("Completion evidence unavailable")
+    outcome, error_code = "processed", None
+    try:
+        async with db.begin_nested():
+            events = await record_completion_events(db, game_id=proof.game_id)
+            if not events:
+                for scope in proof.scopes:
+                    blocked = await db.scalar(
+                        select(models.TeamPerformanceTrial.id).where(
+                            models.TeamPerformanceTrial.organization_id == scope["organization_id"],
+                            models.TeamPerformanceTrial.team_id == scope["team_id"],
+                            models.TeamPerformanceTrial.activated_at < proof.occurred_at,
+                            models.TeamPerformanceTrial.state.in_(
+                                {"review_required", "revoked", "expired"}
+                            ),
+                        )
+                    )
+                    if blocked is not None:
+                        outcome = "review_required"
+            for event in events:
+                await process_completion_event(db, completion_event_id=event.id)
+                trial = await db.get(models.TeamPerformanceTrial, event.trial_id)
+                if trial is not None and trial.state == "review_required":
+                    outcome = "review_required"
+    except Exception as exc:
+        # Roll back trial mutations, retaining the outer dispatch lock and core proof.
+        outcome, error_code = "failed", type(exc).__name__[:80]
+        import logging
+
+        logging.getLogger(__name__).exception("Trial completion dispatch failed")
+    dispatch.state = outcome
+    dispatch.attempts += 1
+    dispatch.last_attempt_at = _now()
+    dispatch.error_code = error_code
+    db.add(
+        models.GameCompletionRecoveryAudit(
+            evidence_id=proof.id,
+            actor_user_id=operator_user_id,
+            reason=reason,
+            outcome=outcome,
+            error_code=error_code,
+            recorded_at=_now(),
+        )
+    )
+    await db.flush()
+    return outcome
+
+
+async def completion_recovery_status(db: AsyncSession, *, operator_user_id: str) -> dict:
+    from sqlalchemy import func
+
+    await _operator(db, operator_user_id)
+    observed = dict(
+        (
+            await db.execute(
+                select(
+                    models.GameCompletionDispatch.state,
+                    func.count(),
+                ).group_by(models.GameCompletionDispatch.state)
+            )
+        ).all()
+    )
+    counts = {
+        state: observed.get(state, 0)
+        for state in ("pending", "processed", "failed", "review_required")
+    }
+    oldest = await db.scalar(
+        select(func.min(models.GameCompletionEvidence.occurred_at))
+        .join(
+            models.GameCompletionDispatch,
+            models.GameCompletionDispatch.evidence_id == models.GameCompletionEvidence.id,
+        )
+        .where(models.GameCompletionDispatch.state.in_({"pending", "failed"}))
+    )
+    return {"counts": counts, "oldest_pending_at": oldest}
+
+
+async def reconcile_completions(
+    db: AsyncSession,
+    *,
+    operator_user_id: str,
+    reason: str,
+    limit: int,
+) -> dict[str, int]:
+    await _operator(db, operator_user_id)
+    audit_reason = _reason(reason)
+    if not 1 <= limit <= 100:
+        raise TrialTransitionError("Recovery batch must contain 1 to 100 events")
+    await db.commit()
+    results = {"processed": 0, "failed": 0, "review_required": 0}
+    seen: list[str] = []
+    for _ in range(limit):
+        await _operator(db, operator_user_id)
+        dispatch = await db.scalar(
+            select(models.GameCompletionDispatch)
+            .join(
+                models.GameCompletionEvidence,
+                models.GameCompletionEvidence.id == models.GameCompletionDispatch.evidence_id,
+            )
+            .where(
+                models.GameCompletionDispatch.state.in_({"pending", "failed", "review_required"}),
+                models.GameCompletionDispatch.evidence_id.not_in(seen),
+            )
+            .order_by(models.GameCompletionEvidence.occurred_at, models.GameCompletionEvidence.id)
+            .limit(1)
+            .with_for_update(skip_locked=True, of=models.GameCompletionDispatch)
+        )
+        if dispatch is None:
+            await db.commit()
+            break
+        seen.append(dispatch.evidence_id)
+        outcome = await _dispatch_completion(
+            db, dispatch, operator_user_id=operator_user_id, reason=audit_reason
+        )
+        await db.commit()
+        results[outcome] += 1
+    return results
+
+
 async def handle_completed_game_after_free_commit(db: AsyncSession, game_id: str) -> None:
-    """Best-effort automatic trial work after the Free Game transaction is durable.
-
-    The independently committed completion event can be retried through controlled
-    verification if downstream processing fails. No trial exception reaches scoring.
-    """
-    import logging
-
+    """Best-effort trial work in a separate session; never expire the scoring ORM row."""
     if not isinstance(db, AsyncSession):
         return
+    import logging
 
     try:
-        events = await record_completion_events(db, game_id=game_id)
-        if not events:
-            return
-        event_ids = [event.id for event in events]
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        logging.getLogger(__name__).exception(
-            "Trial completion capture failed for Game %s", game_id
-        )
-        return
-    for event_id in event_ids:
-        try:
-            await process_completion_event(db, completion_event_id=event_id)
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            logging.getLogger(__name__).exception(
-                "Trial completion processing failed for Game %s", game_id
+        async with AsyncSession(bind=db.bind, expire_on_commit=False) as recovery:
+            dispatch = await recovery.scalar(
+                select(models.GameCompletionDispatch)
+                .join(
+                    models.GameCompletionEvidence,
+                    models.GameCompletionEvidence.id == models.GameCompletionDispatch.evidence_id,
+                )
+                .where(
+                    models.GameCompletionEvidence.game_id == game_id,
+                    models.GameCompletionDispatch.state != "processed",
+                )
+                .with_for_update(skip_locked=True, of=models.GameCompletionDispatch)
             )
+            if dispatch is not None:
+                await _dispatch_completion(
+                    recovery,
+                    dispatch,
+                    operator_user_id=None,
+                    reason="Automatic committed completion dispatch",
+                )
+                await recovery.commit()
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Trial completion recovery deferred; durable evidence retained"
+        )
 
 
 async def revoke_trial(

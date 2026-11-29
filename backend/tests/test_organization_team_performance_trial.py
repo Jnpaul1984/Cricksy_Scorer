@@ -11,11 +11,24 @@ from sqlalchemy import select
 from backend.services import organization_team_performance_trial_service as trial_service
 from backend.services.organization_team_performance_access import TeamPerformanceAccessError
 from backend.sql_app import models
+from backend.sql_app.crud import update_game as persist_sql_game
 from backend.tests.school_test_helpers import create_club, create_school, register_user
 from backend.tests.test_school_team_analytics import _hand_calculated_deliveries, _seed_team_game
 
 
-async def _make_game(client, org_id: str, owner_id: str, date: dt.date, team=None):
+@pytest.fixture(autouse=True)
+def trusted_completion_clock(monkeypatch):
+    from backend.services import game_completion_outbox
+
+    async def clock(_db):
+        return trial_service._now()
+
+    monkeypatch.setattr(game_completion_outbox, "completion_time", clock)
+
+
+async def _make_game(
+    client, org_id: str, owner_id: str, date: dt.date, team=None, *, complete=True
+):
     team, game, target, opponent = await _seed_team_game(
         client,
         org_id,
@@ -29,6 +42,7 @@ async def _make_game(client, org_id: str, owner_id: str, date: dt.date, team=Non
         saved_game = await db.get(models.Game, game.id)
         assert saved_team is not None and saved_game is not None
         saved_team.status = "active"
+        saved_game.status = models.GameStatus.started
         saved_game.deliveries = _hand_calculated_deliveries(target, opponent)
         saved_game.actual_played_date = date
         saved_game.played_date_trust_state = "confirmed"
@@ -37,6 +51,9 @@ async def _make_game(client, org_id: str, owner_id: str, date: dt.date, team=Non
         saved_game.original_format_trust_state = "setup_capture"
         saved_game.original_format_source = "school_match_setup"
         await db.commit()
+        if complete:
+            saved_game.status = models.GameStatus.completed
+            await persist_sql_game(db, saved_game)
     return team, game
 
 
@@ -642,7 +659,7 @@ def test_trial_processor_failure_does_not_break_free_completion_and_is_retriable
             persisted = await db.get(models.Game, game.id)
             assert persisted is not None
             persisted.status = models.GameStatus.completed
-            await db.commit()
+            await persist_sql_game(db, persisted)
             await trial_service.handle_completed_game_after_free_commit(db, game.id)
             assert (await db.get(models.Game, game.id)).status == models.GameStatus.completed
 
@@ -865,7 +882,10 @@ def test_expired_completions_are_never_captured_or_replayed_after_extension(
 
         same_day = await completed_game(started + dt.timedelta(days=91, hours=1))
         async with school_client.session_maker() as db:
-            assert await trial_service.record_completion_event(db, game_id=same_day.id) is None
+            # Atomic evidence now proves this completion followed the extension.
+            same_day_event = await trial_service.record_completion_event(db, game_id=same_day.id)
+            assert same_day_event is not None
+            assert trial_service._utc(same_day_event.completed_at) == clock["now"]
             await db.commit()
 
         resumed = await completed_game(started + dt.timedelta(days=92))
@@ -883,7 +903,7 @@ def test_expired_completions_are_never_captured_or_replayed_after_extension(
                     )
                 )
             ).all()
-            assert {event.game_id for event in events} == {before.id, resumed.id}
+            assert {event.game_id for event in events} == {before.id, same_day.id, resumed.id}
 
     asyncio.run(scenario())
 

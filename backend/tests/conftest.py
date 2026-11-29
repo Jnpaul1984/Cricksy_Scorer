@@ -39,7 +39,8 @@ async def reset_db(_setup_db):
         if use_migrated_postgres:
             await connection.execute(
                 text(
-                    "TRUNCATE TABLE sponsor_visibility_global_settings, "
+                    "TRUNCATE TABLE game_completion_recovery_audit, game_completion_dispatch, "
+                    "game_completion_evidence, sponsor_visibility_global_settings, "
                     "organization_player_attendance_history, "
                     "organization_player_attendance, "
                     "organization_announcement_publications, organization_announcements, "

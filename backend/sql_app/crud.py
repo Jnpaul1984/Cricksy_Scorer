@@ -42,7 +42,7 @@ def _coerce_result_to_text(value: Any) -> str | None:
         except Exception:
             pass  # nosec
 
-    if isinstance(value, (dict, list, tuple)):
+    if isinstance(value, dict | list | tuple):
         try:
             return json.dumps(value, ensure_ascii=False, default=str)
         except Exception:
@@ -124,6 +124,9 @@ async def update_game(db: AsyncSession, game_model: models.Game) -> models.Game:
             except Exception:
                 game_model.result = None
 
+    from backend.services.game_completion_outbox import capture_game_completion
+
+    await capture_game_completion(db, game_model)
     db.add(game_model)
     await db.commit()
     await db.refresh(game_model)
