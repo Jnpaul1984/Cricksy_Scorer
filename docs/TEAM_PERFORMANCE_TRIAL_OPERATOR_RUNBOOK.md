@@ -24,7 +24,7 @@ All paths below are private authenticated APIs. Send JSON through the existing A
 | Extend for verified system fault | `POST .../trial/extend` | timezone-aware `new_expires_at`, `reason`; platform operator only |
 | Revoke exact Team trial | `POST .../trial/revoke` | `reason`; platform operator only |
 
-The server determines activation UTC timestamp and local date using the confirmed timezone. It never accepts arbitrary activation dates. Do not promise a replacement credit until the platform operator verifies invalid consumption and appends a compensating event. The offer remains limited to three valid consumed Games. The 90-day clock continues during review; an extension requires a verified fault, explicit reason and audit. New capture after an extension conservatively excludes Games on or before its venue-local date unless a preexisting completion event supplies order. Do not override this through metadata changes.
+The server determines activation UTC timestamp and local date using the confirmed timezone. It never accepts arbitrary activation dates. Do not promise a replacement credit until the platform operator verifies invalid consumption and appends a compensating event. The offer remains limited to three valid consumed Games. The 90-day clock continues during review; an extension requires a verified fault, explicit reason and audit. Completion after an extension uses immutable server-side evidence and the deadline in force when it occurred; events from an expired gap remain excluded. An extension cannot create or reconstruct missing completion evidence. Do not override this through metadata changes.
 
 ## Monitor and reconcile
 
