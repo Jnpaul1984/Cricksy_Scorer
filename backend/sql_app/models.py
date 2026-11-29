@@ -824,6 +824,54 @@ class TeamJSON(TypedDict, total=False):
 # -----------------------------
 
 
+class GameCompletionEvidence(Base):
+    """Immutable first-completion proof, written in the Game transaction."""
+
+    __tablename__ = "game_completion_evidence"
+    __table_args__ = (Index("ix_game_completion_time", "occurred_at"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    game_id: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    occurred_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    scopes: Mapped[list[dict[str, str]]] = mapped_column(JSON, nullable=False)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
+class GameCompletionDispatch(Base):
+    """Mutable delivery bookkeeping; source evidence and audit remain immutable."""
+
+    __tablename__ = "game_completion_dispatch"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('pending', 'processed', 'failed', 'review_required')",
+            name="ck_completion_dispatch_state",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_completion_dispatch_attempts"),
+        Index("ix_completion_dispatch_state", "state"),
+    )
+    evidence_id: Mapped[str] = mapped_column(
+        ForeignKey("game_completion_evidence.id", ondelete="RESTRICT"), primary_key=True
+    )
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_attempt_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(80))
+
+
+class GameCompletionRecoveryAudit(Base):
+    """Append-only automatic and operator dispatch outcomes; no raw error text."""
+
+    __tablename__ = "game_completion_recovery_audit"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    evidence_id: Mapped[str] = mapped_column(
+        ForeignKey("game_completion_evidence.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class Game(Base):
     __tablename__ = "games"
 

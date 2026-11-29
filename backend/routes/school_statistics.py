@@ -6,6 +6,7 @@ import datetime as dt
 from typing import Annotated, Never
 
 from backend.api.schemas.organization_team_performance import (
+    CompletionRecoveryCommand,
     OrganizationTeamCoachReport,
     OrganizationTeamPerformanceReadiness,
     OrganizationTeamPerformanceResponse,
@@ -38,7 +39,9 @@ from backend.services.organization_team_performance_access import (
 from backend.services.organization_team_performance_trial_service import (
     TrialTransitionError,
     activate_trial,
+    completion_recovery_status,
     extend_trial_for_system_fault,
+    reconcile_completions,
     request_trial_review,
     request_trial_verification,
     resolve_trial_review,
@@ -821,3 +824,31 @@ async def revoke_organization_team_trial(
     except (TrialTransitionError, TeamPerformanceAccessError) as exc:
         _trial_http_error(exc)
     return {"revoked": True}
+
+
+@router.get("/api/admin/team-performance/completion-recovery")
+async def get_completion_recovery_status(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    try:
+        return await completion_recovery_status(db, operator_user_id=current_user.id)
+    except (TrialTransitionError, TeamPerformanceAccessError) as exc:
+        _trial_http_error(exc)
+
+
+@router.post("/api/admin/team-performance/completion-recovery/reconcile")
+async def run_completion_recovery(
+    command: CompletionRecoveryCommand,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, int]:
+    try:
+        return await reconcile_completions(
+            db,
+            operator_user_id=current_user.id,
+            reason=command.reason,
+            limit=command.limit,
+        )
+    except (TrialTransitionError, TeamPerformanceAccessError) as exc:
+        _trial_http_error(exc)

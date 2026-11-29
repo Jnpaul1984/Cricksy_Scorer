@@ -6,8 +6,8 @@ import asyncio
 import datetime as dt
 import json
 import os
-import subprocess
 import shutil
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -16,6 +16,7 @@ import pytest
 import uvicorn
 from sqlalchemy import select
 
+from backend.services import game_completion_outbox
 from backend.services import organization_team_performance_trial_service as trials
 from backend.sql_app import models
 from backend.tests.school_test_helpers import (
@@ -51,7 +52,7 @@ def _live_browser(owner, org_id, kind):
         ),
     }
     try:
-        result = subprocess.run(  # noqa: S603 - fixed synthetic-test command; no shell interpolation
+        result = subprocess.run(  # noqa: S603, RUF100 - fixed test command; no shell or production inputs
             [
                 shutil.which("docker") or "/usr/bin/docker",
                 "run",
@@ -109,6 +110,11 @@ def test_committed_scoring_trial_journey(school_client, monkeypatch, kind, fault
     add_membership(school_client, owner, org_id, viewer.id, "viewer")
     clock = {"now": dt.datetime(2026, 11, 28, 12, tzinfo=dt.UTC)}
     monkeypatch.setattr(trials, "_now", lambda: clock["now"])
+
+    async def completion_clock(_db):
+        return clock["now"]
+
+    monkeypatch.setattr(game_completion_outbox, "completion_time", completion_clock)
 
     async def seed():
         team = None
@@ -177,7 +183,9 @@ def test_committed_scoring_trial_journey(school_client, monkeypatch, kind, fault
         clock["now"] = dt.datetime(2026, 11, day, 17, tzinfo=dt.UTC)
 
         async def prepare():
-            _, game = await _make_game(school_client, org_id, owner.id, clock["now"].date(), team)
+            _, game = await _make_game(
+                school_client, org_id, owner.id, clock["now"].date(), team, complete=False
+            )
             async with school_client.session_maker() as db:
                 saved = await db.get(models.Game, game.id)
                 saved.status = models.GameStatus.started
@@ -244,13 +252,6 @@ def test_committed_scoring_trial_journey(school_client, monkeypatch, kind, fault
                 base + f"/verify?game_id={game.id}", headers=owner.headers
             )
             assert recovered.status_code == 200, recovered.text
-            if fault == "capture":
-                assert recovered.json() == {"verified": False}
-                assert (
-                    school_client.get(base, headers=owner.headers).json()["state"]
-                    == "review_required"
-                )
-                return  # Observed recovery gap: no trusted event can be reconstructed.
             assert recovered.json() == {"verified": True}
         status = school_client.get(base, headers=owner.headers).json()
         assert status["games_used"] == ordinal, status
