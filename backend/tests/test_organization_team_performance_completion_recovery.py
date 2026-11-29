@@ -595,3 +595,39 @@ def test_operator_permission_revocation_is_rechecked_with_cached_identity(school
 
     asyncio.run(revoke())
     assert school_client.get(RECOVERY, headers=operator.headers).status_code == 403
+
+
+def test_reactivation_cannot_retroactively_charge_game_completed_while_team_archived(
+    school_client, case
+):
+    owner, operator, _, org, team, base, clock = case()
+    clock["now"] += dt.timedelta(hours=5)
+
+    async def prepare():
+        _, game = await _make_game(
+            school_client, org["id"], owner.id, clock["now"].date(), team, complete=False
+        )
+        async with school_client.session_maker() as db:
+            saved_team = await db.get(models.Team, team.id)
+            saved_team.status = "archived"
+            await db.commit()
+        return game
+
+    game = asyncio.run(prepare())
+    response = school_client.post(
+        f"/games/{game.id}/results",
+        headers=owner.headers,
+        json={"match_id": game.id, "team_a_score": 20, "team_b_score": 10},
+    )
+    assert response.status_code == 201, response.text
+
+    async def reactivate():
+        async with school_client.session_maker() as db:
+            saved_team = await db.get(models.Team, team.id)
+            saved_team.status = "active"
+            await db.commit()
+
+    asyncio.run(reactivate())
+    verified = school_client.post(base + f"/verify?game_id={game.id}", headers=owner.headers)
+    assert verified.status_code == 200 and verified.json() == {"verified": False}
+    assert school_client.get(base, headers=owner.headers).json()["games_used"] == 0

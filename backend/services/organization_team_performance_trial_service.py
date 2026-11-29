@@ -542,6 +542,8 @@ async def record_completion_events(
     )
     if proof is None:
         return []
+    if await db.scalar(select(models.Game.id).where(models.Game.id == game_id)) is None:
+        return []  # Retain proof, but a removed Game can never create a claim.
     scopes = {(scope["organization_id"], scope["team_id"]) for scope in proof.scopes}
     trials = (
         await db.scalars(
@@ -560,6 +562,14 @@ async def record_completion_events(
     result = []
     for trial in trials:
         if (trial.organization_id, trial.team_id) not in scopes:
+            continue
+        if not any(
+            scope.get("organization_id") == trial.organization_id
+            and scope.get("team_id") == trial.team_id
+            and scope.get("organization_status") == "active"
+            and scope.get("team_status") == "active"
+            for scope in proof.evidence.get("scope_status", [])
+        ):
             continue
         if _utc(proof.occurred_at) >= await _deadline_at(db, trial, proof.occurred_at):
             continue

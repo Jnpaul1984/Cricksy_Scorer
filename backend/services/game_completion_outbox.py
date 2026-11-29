@@ -67,22 +67,39 @@ async def capture_game_completion(db: AsyncSession, game: models.Game) -> None:
             return
         # Serialize core evidence with activation/availability controls and other
         # completions in the same organization. Locks order work, never IDs as chronology.
-        await db.execute(
-            select(models.Organization.id)
-            .where(
-                models.Organization.id.in_({scope["organization_id"] for scope in scopes}),
+        organizations = (
+            await db.execute(
+                select(
+                    models.Organization.id,
+                    models.Organization.status,
+                )
+                .where(models.Organization.id.in_({scope["organization_id"] for scope in scopes}))
+                .order_by(models.Organization.id)
+                .with_for_update()
             )
-            .order_by(models.Organization.id)
-            .with_for_update()
-        )
-        await db.execute(
-            select(models.Team.id)
-            .where(
-                models.Team.id.in_({scope["team_id"] for scope in scopes}),
+        ).all()
+        teams = (
+            await db.execute(
+                select(
+                    models.Team.id,
+                    models.Team.organization_id,
+                    models.Team.status,
+                )
+                .where(models.Team.id.in_({scope["team_id"] for scope in scopes}))
+                .order_by(models.Team.id)
+                .with_for_update()
             )
-            .order_by(models.Team.id)
-            .with_for_update()
-        )
+        ).all()
+        org_states = {row.id: row.status for row in organizations}
+        team_states = {(row.organization_id, row.id): row.status for row in teams}
+        scope_status = [
+            {
+                **scope,
+                "organization_status": org_states.get(scope["organization_id"]),
+                "team_status": team_states.get((scope["organization_id"], scope["team_id"])),
+            }
+            for scope in scopes
+        ]
         occurred_at = await completion_time(db)
     payload = json.dumps(game.deliveries, sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(payload).hexdigest() if len(payload) <= 5 * 1024 * 1024 else None
@@ -101,6 +118,7 @@ async def capture_game_completion(db: AsyncSession, game: models.Game) -> None:
                 "metadata_revision": game.team_performance_metadata_revision,
                 "ledger_digest": digest,
                 "attribution_digest": attribution_digest(game),
+                "scope_status": scope_status,
                 "status": "completed",
                 "original_overs_limit": game.original_overs_limit,
             },
