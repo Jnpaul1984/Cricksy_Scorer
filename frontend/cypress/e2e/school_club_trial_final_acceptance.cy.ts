@@ -132,25 +132,20 @@ let API = 'http://127.0.0.1:8014';
     }
 
     function firstInnings(batters: string[], bowlers: string[]) {
-      const inningsAlias = `innings${++operation}`;
-      const openingAlias = `opening${operation}`;
-      cy.intercept('POST', '**/games/*/innings/start').as(inningsAlias);
-      cy.intercept('POST', '**/games/*/overs/start').as(openingAlias);
       cy.get('[data-testid="scorer-striker-select"]').select(batters[0]);
       cy.get('[data-testid="scorer-nonstriker-select"]').select(batters[1]);
       cy.get('[data-testid="scorer-bowler-select"]').select(bowlers[0]);
-      cy.wait(`@${inningsAlias}`).its('response.statusCode').should('eq', 200);
-      cy.wait(`@${openingAlias}`).its('response.statusCode').should('eq', 200);
+      cy.wait('@inningsStart').its('response.statusCode').should('eq', 200);
+      cy.wait('@overStart').its('response.statusCode').should('eq', 200);
       cy.get('[data-testid="gate-innings"]').should('not.exist');
-      return inningsAlias;
+      return 'inningsStart';
     }
 
     function nextOver() {
       // The scorer can open the modal after the delivery response resolves.
       cy.get('body').should((body) => {
         expect(
-          body.find('[data-testid="modal-start-over"], [data-testid="btn-open-start-over"]')
-            .length,
+          body.find('[data-testid="modal-start-over"], [data-testid="btn-open-start-over"]').length,
           'the real scorer offers the next-over action',
         ).to.be.greaterThan(0);
       });
@@ -168,10 +163,8 @@ let API = 'http://127.0.0.1:8014';
           .and.not.be.empty;
         cy.get('[data-testid="select-next-over-bowler"]').select(String(value));
       });
-      const overAlias = `over${++operation}`;
-      cy.intercept('POST', '**/games/*/overs/start').as(overAlias);
       cy.get('[data-testid="confirm-start-over"]').click();
-      cy.wait(`@${overAlias}`).its('response.statusCode').should('eq', 200);
+      cy.wait('@overStart').its('response.statusCode').should('eq', 200);
       // The real operation also fetches/applies a snapshot before closing the modal.
       cy.get('[data-testid="modal-start-over"]', { timeout: 60000 }).should('not.exist');
     }
@@ -215,13 +208,11 @@ let API = 'http://127.0.0.1:8014';
         cy.get('[data-testid="select-next-striker"]').select(1);
         cy.get('[data-testid="select-next-nonstriker"]').select(2);
         cy.get('[data-testid="select-opening-bowler"]').select(1);
-        const openingAlias = `secondOpening${++operation}`;
-        cy.intercept('POST', `**/games/${game}/overs/start`).as(openingAlias);
         cy.get('[data-testid="confirm-start-innings"]').click();
         cy.wait(`@${inningsAlias}`).its('response.statusCode').should('eq', 200);
         // Starting an innings also fetches its snapshot/ledger and starts the opening over.
         // Wait for that real operation before checking that delivery submission is enabled.
-        cy.wait(`@${openingAlias}`).its('response.statusCode').should('eq', 200);
+        cy.wait('@overStart').its('response.statusCode').should('eq', 200);
         cy.get('[data-testid="modal-start-innings"]', { timeout: 60000 }).should('not.exist');
         scoreInnings(fullSecond, 2);
         waitForSnapshotFlag(game, 'is_game_over');
@@ -240,7 +231,10 @@ let API = 'http://127.0.0.1:8014';
     }
 
     beforeEach(() => {
+      // Observe automatic setup before navigation; register each queue only once.
       cy.intercept('POST', '**/games/*/deliveries').as('ball');
+      cy.intercept('POST', '**/games/*/innings/start').as('inningsStart');
+      cy.intercept('POST', '**/games/*/overs/start').as('overStart');
       cy.intercept('GET', '**/team-performance/teams/*/trial/report').as('retained');
     });
 
@@ -254,52 +248,69 @@ let API = 'http://127.0.0.1:8014';
       cy.viewport(1600, 1200);
     });
 
-    (Cypress.env('trialFinal')?.diagnostics ? it : it.skip)('keeps three created Game responses bound to their actual scoring route', () => {
-      const createdGames: string[] = [];
-      for (let ordinal = 0; ordinal < 3; ordinal += 1) {
-        createMatch(`2026-11-${22 + ordinal}`).then(({ game }) => {
-          expect(createdGames).not.to.include(game);
-          createdGames.push(game);
-          cy.location('pathname').should('eq', `/game/${game}/scoring`);
-        });
-      }
-    });
-
-    (Cypress.env('trialFinal')?.diagnostics ? it : it.skip)('keeps Submit disabled until the acknowledged over-start snapshot finishes', () => {
-      createMatch('2026-11-22').then(({ game, batters, bowlers }) => {
-        firstInnings(batters, bowlers);
-        for (let ball = 0; ball < 6; ball += 1) {
-          cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
-          cy.wait('@ball').its('response.statusCode').should('eq', 200);
+    (Cypress.env('trialFinal')?.diagnostics ? it : it.skip)(
+      'keeps three created Game responses bound to their actual scoring route',
+      () => {
+        const createdGames: string[] = [];
+        for (let ordinal = 0; ordinal < 3; ordinal += 1) {
+          createMatch(`2026-11-${22 + ordinal}`).then(({ game }) => {
+            expect(createdGames).not.to.include(game);
+            createdGames.push(game);
+            cy.location('pathname').should('eq', `/game/${game}/scoring`);
+          });
         }
-        cy.get('body').should((body) => {
-          expect(body.find('[data-testid="modal-start-over"], [data-testid="btn-open-start-over"]').length).to.be.greaterThan(0);
-        });
-        cy.get('body').then((body) => {
-          if (!body.find('[data-testid="modal-start-over"]').length)
-            cy.get('[data-testid="btn-open-start-over"]').click();
-        });
-        cy.get('[data-testid="modal-start-over"]').should('be.visible');
-        cy.get('[data-testid="select-next-over-bowler"] option:not(:disabled)').then((options) => {
-          const value = [...options].find((option) => (option as HTMLOptionElement).value)?.getAttribute('value');
-          expect(value).to.be.a('string').and.not.be.empty;
-          cy.get('[data-testid="select-next-over-bowler"]').select(String(value));
-        });
-        // Delay only the real response; keep its actual body and authorization.
-        cy.intercept('GET', `**/games/${game}/snapshot`, (req) => {
-          req.continue((res) => { res.setDelay(4000); });
-        }).as('delayedSnapshot');
-        cy.intercept('POST', `**/games/${game}/overs/start`).as('acknowledgedOver');
-        cy.get('[data-testid="confirm-start-over"]').click();
-        cy.wait('@acknowledgedOver').its('response.statusCode').should('eq', 200);
-        cy.get('[data-testid="submit-delivery"]').should('be.disabled');
-        cy.get('[data-testid="modal-start-over"]').should('be.visible');
-        cy.wait('@delayedSnapshot').its('response.statusCode').should('eq', 200);
-        cy.get('[data-testid="modal-start-over"]').should('not.exist');
-        cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
-        cy.wait('@ball').its('response.statusCode').should('eq', 200);
-      });
-    });
+      },
+    );
+
+    (Cypress.env('trialFinal')?.diagnostics ? it : it.skip)(
+      'keeps Submit disabled until the acknowledged over-start snapshot finishes',
+      () => {
+        for (let match = 0; match < 2; match += 1) {
+          createMatch('2026-11-22').then(({ game, batters, bowlers }) => {
+            firstInnings(batters, bowlers);
+            for (let ball = 0; ball < 6; ball += 1) {
+              cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
+              cy.wait('@ball').its('response.statusCode').should('eq', 200);
+            }
+            cy.get('body').should((body) => {
+              expect(
+                body.find('[data-testid="modal-start-over"], [data-testid="btn-open-start-over"]')
+                  .length,
+              ).to.be.greaterThan(0);
+            });
+            cy.get('body').then((body) => {
+              if (!body.find('[data-testid="modal-start-over"]').length)
+                cy.get('[data-testid="btn-open-start-over"]').click();
+            });
+            cy.get('[data-testid="modal-start-over"]').should('be.visible');
+            cy.get('[data-testid="select-next-over-bowler"] option:not(:disabled)').then(
+              (options) => {
+                const value = [...options]
+                  .find((option) => (option as HTMLOptionElement).value)
+                  ?.getAttribute('value');
+                expect(value).to.be.a('string').and.not.be.empty;
+                cy.get('[data-testid="select-next-over-bowler"]').select(String(value));
+              },
+            );
+            const snapshotAlias = `delayedSnapshot${++operation}`;
+            // Delay only the real response; keep its actual body and authorization.
+            cy.intercept('GET', `**/games/${game}/snapshot`, (req) => {
+              req.continue((res) => {
+                res.setDelay(4000);
+              });
+            }).as(snapshotAlias);
+            cy.get('[data-testid="confirm-start-over"]').click();
+            cy.wait('@overStart').its('response.statusCode').should('eq', 200);
+            cy.get('[data-testid="submit-delivery"]').should('be.disabled');
+            cy.get('[data-testid="modal-start-over"]').should('be.visible');
+            cy.wait(`@${snapshotAlias}`).its('response.statusCode').should('eq', 200);
+            cy.get('[data-testid="modal-start-over"]').should('not.exist');
+            cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
+            cy.wait('@ball').its('response.statusCode').should('eq', 200);
+          });
+        }
+      },
+    );
 
     (Cypress.env('trialFinal')?.diagnostics ? it.skip : it)('rehearses natural scoring, admin activation, restart recovery, rolling retention and rollback', () => {
       cy.intercept('POST', '**/games/*/results', () => {
