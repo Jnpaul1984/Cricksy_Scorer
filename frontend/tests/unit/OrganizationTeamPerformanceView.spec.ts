@@ -909,6 +909,71 @@ describe('organization Team Performance pilot view', () => {
     vi.mocked(schoolApi.getOrganizationTeamTrialReport).mockResolvedValue(report());
   }
 
+  it.each(['school', 'club'] as const)('selects exact active Free Teams for %s without pilot authority', async (kind) => {
+    trialOnly();
+    vi.mocked(schoolApi.listSchoolTeams).mockResolvedValue([
+      ...['team-a', 'team-b'].map((id) => ({ ...team(id, 'school-a'), organization_id: 'school-a' } as SchoolTeam)),
+      { ...team('archived', 'school-a', 'archived'), organization_id: 'school-a' } as SchoolTeam,
+      { ...team('foreign', 'other'), organization_id: 'other' } as SchoolTeam,
+    ]);
+    const wrapper = mountView(ref('school-a'), ref('coach'), ref('active'), ref('active'), ref(kind));
+    await flushPromises();
+    expect(wrapper.findAll('select[aria-label="Team"] option').map((o) => o.attributes('value'))).toEqual(['team-a', 'team-b']);
+    await wrapper.findAll('button').find((b) => b.text() === 'View retained trial report')!.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('table[aria-labelledby="report-trend-heading"]').exists()).toBe(true);
+    await wrapper.get('select[aria-label="Team"]').setValue('team-b');
+    expect(wrapper.find('table[aria-labelledby="report-trend-heading"]').exists()).toBe(false);
+    await flushPromises();
+    expect(schoolApi.getOrganizationTeamTrialStatus).toHaveBeenLastCalledWith('school-a', 'team-b');
+    expect(wrapper.find('[aria-label="Overs limit"]').exists()).toBe(false);
+    expect(schoolApi.getOrganizationTeamPerformance).not.toHaveBeenCalled();
+    expect(schoolApi.getOrganizationTeamRecentForm).not.toHaveBeenCalled();
+    expect(schoolApi.getOrganizationTeamPhaseAnalysis).not.toHaveBeenCalled();
+    expect(schoolApi.getOrganizationTeamCoachReport).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('discards delayed Free Teams after membership loss and restoration', async () => {
+    trialOnly();
+    let resolve!: (value: SchoolTeam[]) => void;
+    vi.mocked(schoolApi.listSchoolTeams).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const status = ref<SchoolMembership['status']>('active');
+    const wrapper = mountView(ref('school-a'), ref('coach'), status);
+    await flushPromises();
+    status.value = 'disabled';
+    await flushPromises();
+    status.value = 'active';
+    await flushPromises();
+    resolve([{ ...team('stale', 'school-a'), organization_id: 'school-a' } as SchoolTeam]);
+    await flushPromises();
+    expect(wrapper.findAll('option').some((o) => o.attributes('value') === 'stale')).toBe(false);
+    expect(wrapper.get('select[aria-label="Team"]').element.value).toBe('team-a');
+    wrapper.unmount();
+  });
+
+  it.each(['team', 'role', 'membership', 'organization'] as const)('discards delayed trial status after %s changes', async (change) => {
+    trialOnly();
+    vi.mocked(schoolApi.listSchoolTeams).mockResolvedValue(['team-a', 'team-b'].map((id) => ({ ...team(id, 'school-a'), organization_id: 'school-a' } as SchoolTeam)));
+    let resolve!: (value: OrganizationTeamTrialStatus) => void;
+    vi.mocked(schoolApi.getOrganizationTeamTrialStatus).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const role = ref<SchoolMembershipRole>('coach');
+    const membership = ref<SchoolMembership['status']>('active');
+    const organization = ref<SchoolOrganization['status']>('active');
+    const wrapper = mountView(ref('school-a'), role, membership, organization);
+    await flushPromises();
+    if (change === 'team') await wrapper.get('select[aria-label="Team"]').setValue('team-b');
+    if (change === 'role') role.value = 'viewer';
+    if (change === 'membership') membership.value = 'disabled';
+    if (change === 'organization') organization.value = 'inactive';
+    await flushPromises();
+    resolve({ state: 'active', games_used: 2, games_remaining: 1, expires_at: null, report_access_until: null });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('Games used: 2.');
+    if (change !== 'team') expect(wrapper.find('select[aria-label="Team"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it.each([['school', 'active'], ['school', 'exhausted'], ['club', 'active'], ['club', 'exhausted']] as const)(
     'renders the %s %s retained report without granting pilot analytics',
     async (kind, state) => {
