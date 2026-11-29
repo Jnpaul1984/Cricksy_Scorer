@@ -1,5 +1,6 @@
 type FinalTrialFixture = {
   kind: 'school' | 'club';
+  diagnostics?: boolean;
   api?: string;
   organization: string;
   team: string;
@@ -22,6 +23,7 @@ let API = 'http://127.0.0.1:8014';
     let availability: string;
     const games: string[] = [];
     let retainedHash: string;
+    let operation = 0;
 
     const request = (method: string, path: string, body?: object, actor = 'admin') =>
       cy.then(() =>
@@ -76,7 +78,6 @@ let API = 'http://127.0.0.1:8014';
     };
 
     const retainedReport = () => {
-      cy.intercept('GET', '**/team-performance/teams/*/trial/report').as('retained');
       cy.contains('button', 'View retained trial report').click();
       cy.wait('@retained').its('response.statusCode').should('eq', 200);
       cy.get('table[aria-labelledby="report-trend-heading"]').should('be.visible');
@@ -87,7 +88,8 @@ let API = 'http://127.0.0.1:8014';
 
     function createMatch(date: string) {
       renewSessions();
-      cy.intercept('POST', '**/api/organizations/*/matches').as('created');
+      const createdAlias = `created${++operation}`;
+      cy.intercept('POST', '**/api/organizations/*/matches').as(createdAlias);
       visit(`${prefix}/matches/new`);
       cy.get('[data-testid="school-team-a"]').select(fixture.team);
       cy.get('[data-testid="school-team-b"]').select(fixture.opponent);
@@ -104,9 +106,10 @@ let API = 'http://127.0.0.1:8014';
       cy.get('#overs-limit').clear().type('25');
       cy.get('[data-testid="dls-enabled"]').should('not.be.checked');
       cy.get('[data-testid="create-school-match"]').should('not.be.disabled').click();
-      return cy.wait('@created').then(({ response }) => {
+      return cy.wait(`@${createdAlias}`).then(({ response }) => {
         expect(response?.statusCode).to.eq(201);
         const game = String(response?.body.game_id);
+        cy.location('pathname').should('eq', `/game/${game}/scoring`);
         expect(response?.body.team_a_id).to.eq(fixture.team);
         expect(response?.body.team_b_id).to.eq(fixture.opponent);
         return request('GET', `/games/${game}/team-performance-metadata`).then((metadata) => {
@@ -129,12 +132,17 @@ let API = 'http://127.0.0.1:8014';
     }
 
     function firstInnings(batters: string[], bowlers: string[]) {
-      cy.intercept('POST', '**/games/*/innings/start').as('inningsStart');
+      const inningsAlias = `innings${++operation}`;
+      const openingAlias = `opening${operation}`;
+      cy.intercept('POST', '**/games/*/innings/start').as(inningsAlias);
+      cy.intercept('POST', '**/games/*/overs/start').as(openingAlias);
       cy.get('[data-testid="scorer-striker-select"]').select(batters[0]);
       cy.get('[data-testid="scorer-nonstriker-select"]').select(batters[1]);
       cy.get('[data-testid="scorer-bowler-select"]').select(bowlers[0]);
-      cy.wait('@inningsStart').its('response.statusCode').should('eq', 200);
+      cy.wait(`@${inningsAlias}`).its('response.statusCode').should('eq', 200);
+      cy.wait(`@${openingAlias}`).its('response.statusCode').should('eq', 200);
       cy.get('[data-testid="gate-innings"]').should('not.exist');
+      return inningsAlias;
     }
 
     function nextOver() {
@@ -160,9 +168,12 @@ let API = 'http://127.0.0.1:8014';
           .and.not.be.empty;
         cy.get('[data-testid="select-next-over-bowler"]').select(String(value));
       });
-      cy.intercept('POST', '**/games/*/overs/start').as('overStart');
+      const overAlias = `over${++operation}`;
+      cy.intercept('POST', '**/games/*/overs/start').as(overAlias);
       cy.get('[data-testid="confirm-start-over"]').click();
-      cy.wait('@overStart').its('response.statusCode').should('eq', 200);
+      cy.wait(`@${overAlias}`).its('response.statusCode').should('eq', 200);
+      // The real operation also fetches/applies a snapshot before closing the modal.
+      cy.get('[data-testid="modal-start-over"]', { timeout: 60000 }).should('not.exist');
     }
 
     function scoreInnings(fullSecond: boolean, inning: 1 | 2) {
@@ -188,9 +199,8 @@ let API = 'http://127.0.0.1:8014';
     }
 
     function naturalMatch(date: string, fullSecond = false) {
-      cy.intercept('POST', '**/games/*/deliveries').as('ball');
       return createMatch(date).then(({ game, batters, bowlers }) => {
-        firstInnings(batters, bowlers);
+        const inningsAlias = firstInnings(batters, bowlers);
         scoreInnings(fullSecond, 1);
         if (fullSecond) {
           renewSessions();
@@ -205,12 +215,13 @@ let API = 'http://127.0.0.1:8014';
         cy.get('[data-testid="select-next-striker"]').select(1);
         cy.get('[data-testid="select-next-nonstriker"]').select(2);
         cy.get('[data-testid="select-opening-bowler"]').select(1);
-        cy.intercept('POST', '**/games/*/overs/start').as('inningsOpeningOver');
+        const openingAlias = `secondOpening${++operation}`;
+        cy.intercept('POST', `**/games/${game}/overs/start`).as(openingAlias);
         cy.get('[data-testid="confirm-start-innings"]').click();
-        cy.wait('@inningsStart').its('response.statusCode').should('eq', 200);
+        cy.wait(`@${inningsAlias}`).its('response.statusCode').should('eq', 200);
         // Starting an innings also fetches its snapshot/ledger and starts the opening over.
         // Wait for that real operation before checking that delivery submission is enabled.
-        cy.wait('@inningsOpeningOver').its('response.statusCode').should('eq', 200);
+        cy.wait(`@${openingAlias}`).its('response.statusCode').should('eq', 200);
         cy.get('[data-testid="modal-start-innings"]', { timeout: 60000 }).should('not.exist');
         scoreInnings(fullSecond, 2);
         waitForSnapshotFlag(game, 'is_game_over');
@@ -228,6 +239,11 @@ let API = 'http://127.0.0.1:8014';
       });
     }
 
+    beforeEach(() => {
+      cy.intercept('POST', '**/games/*/deliveries').as('ball');
+      cy.intercept('GET', '**/team-performance/teams/*/trial/report').as('retained');
+    });
+
     before(() => {
       fixture = Cypress.env('trialFinal') as FinalTrialFixture;
       API = fixture.api ?? 'http://127.0.0.1:8014';
@@ -238,7 +254,18 @@ let API = 'http://127.0.0.1:8014';
       cy.viewport(1600, 1200);
     });
 
-    it('rehearses natural scoring, admin activation, restart recovery, rolling retention and rollback', () => {
+    (Cypress.env('trialFinal')?.diagnostics ? it : it.skip)('keeps three created Game responses bound to their actual scoring route', () => {
+      const createdGames: string[] = [];
+      for (let ordinal = 0; ordinal < 3; ordinal += 1) {
+        createMatch(`2026-11-${22 + ordinal}`).then(({ game }) => {
+          expect(createdGames).not.to.include(game);
+          createdGames.push(game);
+          cy.location('pathname').should('eq', `/game/${game}/scoring`);
+        });
+      }
+    });
+
+    (Cypress.env('trialFinal')?.diagnostics ? it.skip : it)('rehearses natural scoring, admin activation, restart recovery, rolling retention and rollback', () => {
       cy.intercept('POST', '**/games/*/results', () => {
         throw new Error('Natural acceptance must never post a manually supplied result');
       });

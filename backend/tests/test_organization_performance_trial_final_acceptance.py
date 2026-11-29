@@ -216,6 +216,87 @@ def test_natural_completion_process_restart_operator_recovery_and_rollback_guard
 
 
 @pytest.mark.parametrize("kind", ["school", "club"])
+@pytest.mark.parametrize("change_consumed_source", [False, True])
+def test_game_two_snapshot_fault_vs_changed_consumed_evidence(
+    school_client, monkeypatch, kind, change_consumed_source
+):
+    """A broken serializer retries; changed trusted evidence must remain in review."""
+    case = PilotAcceptance(school_client, monkeypatch, kind)
+    try:
+        case.start()
+        natural_match(case, "2026-11-22")
+        case.update(now="2026-11-23T12:00:00+00:00")
+        assert (
+            case.request(
+                "PUT",
+                case.availability,
+                actor="operator",
+                json={"enabled": True, "reason": "Synthetic classification rehearsal"},
+            ).status_code
+            == 200
+        )
+        assert (
+            case.request(
+                "POST",
+                case.base + "/activate",
+                json={"venue_timezone": "America/Barbados", "reason": "Synthetic classification"},
+            ).status_code
+            == 200
+        )
+        case.update(now="2026-11-24T17:00:00+00:00")
+        first = natural_match(case, "2026-11-24")
+        assert case.request("GET", case.base).json()["games_used"] == 1
+        original_proofs = case.evidence()["proofs"]
+        if change_consumed_source:
+            metadata = case.request("GET", f"/games/{first}/team-performance-metadata").json()
+            assert (
+                case.request(
+                    "PATCH",
+                    f"/games/{first}/team-performance-metadata",
+                    json={
+                        "expected_revision": metadata["metadata_revision"],
+                        "actual_played_date": "2026-11-25",
+                        "reason": "Reproduce stale browser Game response updating consumed evidence",
+                    },
+                ).status_code
+                == 200
+            )
+        case.update(now="2026-11-25T17:00:00+00:00", fault="snapshot")
+        second = natural_match(case, "2026-11-25")
+        monitor = "/api/admin/team-performance/completion-recovery"
+        counts = case.request("GET", monitor, actor="operator").json()["counts"]
+        diagnostics = case.diagnostics()
+        if change_consumed_source:
+            assert any(
+                row["reason"] == "Previously verified Game evidence changed"
+                for row in diagnostics["reviews"]
+            )
+        expected = "review_required" if change_consumed_source else "failed"
+        assert counts[expected] == 1
+        assert counts["failed" if change_consumed_source else "review_required"] == 0
+        assert case.evidence()["proofs"][: len(original_proofs)] == original_proofs
+        case.update(fault="none")
+        recovered = case.request(
+            "POST",
+            monitor + "/reconcile",
+            actor="operator",
+            json={"reason": "Classify and retry without bypassing source review", "limit": 50},
+        )
+        assert recovered.status_code == 200
+        evidence = case.evidence()
+        if change_consumed_source:
+            assert evidence["trial"]["state"] == "review_required"
+            assert evidence["trial"]["claims"] == [first]
+            assert case.request("GET", case.base + "/report").status_code == 403
+        else:
+            assert evidence["trial"]["state"] == "active"
+            assert evidence["trial"]["claims"] == [first, second]
+            assert len(evidence["trial"]["snapshots"]) == 2
+    finally:
+        case.close()
+
+
+@pytest.mark.parametrize("kind", ["school", "club"])
 @pytest.mark.skipif(
     os.getenv("ISSUE644_FINAL_BROWSER") != "1", reason="Opt-in real browser rehearsal"
 )

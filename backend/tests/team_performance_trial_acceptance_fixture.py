@@ -367,6 +367,51 @@ class PilotAcceptance:
             self.game_ids.append(game_id)
         return result
 
+    def diagnostics(self):
+        """Private, read-only synthetic evidence for browser failures."""
+
+        async def inspect():
+            async with self.client.session_maker() as db:
+                games = (await db.scalars(select(models.Game))).all()
+                dispatches = (await db.scalars(select(models.GameCompletionDispatch))).all()
+                reviews = (
+                    await db.scalars(
+                        select(models.TeamPerformanceTrialEvent).where(
+                            models.TeamPerformanceTrialEvent.kind == "review"
+                        )
+                    )
+                ).all()
+                return {
+                    "games": [
+                        {
+                            "id": game.id,
+                            "state": game.status.value,
+                            "inning": game.current_inning,
+                            "overs": game.overs_completed,
+                            "balls": game.balls_this_over,
+                            "date": str(game.actual_played_date),
+                            "revision": game.team_performance_metadata_revision,
+                            "bowler_selected": bool(game.current_bowler_id),
+                        }
+                        for game in games
+                    ],
+                    "dispatches": [
+                        {
+                            "proof": row.evidence_id,
+                            "state": row.state,
+                            "attempts": row.attempts,
+                            "error": row.error_code,
+                        }
+                        for row in dispatches
+                    ],
+                    "reviews": [{"game": row.game_id, "reason": row.reason} for row in reviews],
+                    "evidence": await self._evidence(),
+                }
+
+        result = asyncio.run(inspect())
+        (self.directory / "diagnostics.json").write_text(json.dumps(result, default=str))
+        return result
+
     def downgrade_refused(self):
         before = self.evidence()
         self.stop()
@@ -432,6 +477,7 @@ class PilotAcceptance:
                         "/restart": case.restart,
                         "/sessions": case.renew_sessions,
                         "/evidence": case.evidence,
+                        "/diagnostics": case.diagnostics,
                         "/checkpoint": lambda: case.checkpoint(**body),
                         "/downgrade": case.downgrade_refused,
                         "/rollback": case.begin_rollback,
@@ -462,6 +508,7 @@ class PilotAcceptance:
             "CYPRESS_trialFinal": json.dumps(
                 {
                     "kind": self.kind,
+                    "diagnostics": os.getenv("ISSUE644_BROWSER_DIAGNOSTICS") == "1",
                     "api": API,
                     "organization": self.organization["id"],
                     "team": self.team.id,
@@ -522,6 +569,7 @@ class PilotAcceptance:
                 stderr=subprocess.DEVNULL,
                 timeout=30,
             )
+        self.diagnostics()
         log = self.directory / "browser.log"
         log.write_text(result.stdout + result.stderr)
         log.chmod(0o600)
