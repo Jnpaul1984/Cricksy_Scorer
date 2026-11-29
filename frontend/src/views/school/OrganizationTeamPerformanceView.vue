@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import { useSchoolContext } from '@/composables/useSchoolContext';
 import { getErrorMessage } from '@/services/api';
@@ -34,7 +34,20 @@ type ViewState =
   | 'request_failure'
   | 'scope_too_large';
 
-const { organizationId, organizationBasePath, terminology, canManageTeams, membership, organization } = useSchoolContext();
+const { organizationId, organizationBasePath, terminology, canManageTeams: contextCanManageTeams, membership, organization } = useSchoolContext();
+const canManageTeams = computed(() =>
+  contextCanManageTeams.value &&
+  membership.value?.organization_id === organizationId.value &&
+  membership.value?.status === 'active' &&
+  ['owner', 'admin', 'coach'].includes(membership.value.role) &&
+  organization.value?.id === organizationId.value && organization.value.status === 'active',
+);
+const accessContext = computed(() => [
+  organizationId.value, membership.value?.organization_id, membership.value?.role,
+  membership.value?.status, organization.value?.id, organization.value?.status,
+].join(':'));
+// Listing Free Teams supplies selection scope, never pilot analytics authority.
+const listedTeamsOrganizationId = ref('');
 const teams = ref<OrganizationTeamPerformanceTeamOption[]>([]);
 const selectedTeamId = ref('');
 const oversLimit = ref(20);
@@ -116,13 +129,36 @@ function failureStatus(
 }
 
 watch(
-  [organizationId, canManageTeams],
+  [selectedTeamId, accessContext, canManageTeams],
+  () => {
+    requestGeneration += 1;
+    formGeneration += 1;
+    phaseGeneration += 1;
+    reportGeneration += 1;
+    retainedReportGeneration += 1;
+    trialGeneration += 1;
+    clearData();
+    recentForm.value = null;
+    phaseAnalysis.value = null;
+    coachReport.value = null;
+    retainedReportDisplayed.value = false;
+    reportRequested.value = false;
+    trialStatus.value = null;
+    trialError.value = '';
+    trialBusy.value = false;
+  },
+  { flush: 'sync' },
+);
+
+watch(
+  [organizationId, canManageTeams, accessContext],
   async ([requestedOrganizationId, allowed]) => {
     const teamsRequestGeneration = ++teamGeneration;
     requestGeneration += 1;
     teams.value = [];
     selectedTeamId.value = '';
     teamsOrganizationId.value = '';
+    listedTeamsOrganizationId.value = '';
     pilotUnavailable.value = false;
     clearData();
     if (!allowed || !requestedOrganizationId) {
@@ -141,6 +177,7 @@ watch(
       }
       teams.value = result;
       teamsOrganizationId.value = requestedOrganizationId;
+      listedTeamsOrganizationId.value = requestedOrganizationId;
       selectedTeamId.value =
         result.find((team) => team.status === 'active')?.id ?? result[0]?.id ?? '';
       if (!result.length) state.value = 'no_team';
@@ -155,14 +192,17 @@ watch(
       if ((reason as { status?: number } | null)?.status === 403) {
         try {
           const freeTeams = await listSchoolTeams(requestedOrganizationId);
-          if (teamsRequestGeneration !== teamGeneration || requestedOrganizationId !== organizationId.value)
+          if (teamsRequestGeneration !== teamGeneration || requestedOrganizationId !== organizationId.value || !canManageTeams.value)
             return;
           pilotUnavailable.value = true;
-          teams.value = freeTeams.map((team) => ({ id: team.id, name: team.name, status: team.status }));
+          listedTeamsOrganizationId.value = requestedOrganizationId;
+          teams.value = freeTeams.filter((team) => team.organization_id === requestedOrganizationId && team.status === 'active').map((team) => ({ id: team.id, name: team.name, status: team.status }));
           selectedTeamId.value = teams.value.find((team) => team.status === 'active')?.id ?? '';
           state.value = 'unavailable_access';
           return;
         } catch {
+          if (teamsRequestGeneration !== teamGeneration || requestedOrganizationId !== organizationId.value || !canManageTeams.value)
+            return;
           // Keep the original non-disclosing pilot access state.
         }
       }
@@ -483,24 +523,25 @@ watch(
 );
 
 async function activateSelectedTeamTrial() {
-  if (!organizationId.value || !selectedTeamId.value || trialBusy.value) return;
+  if (!canManageTeams.value || !selectedTeamId.value || trialBusy.value) return;
   const organization = organizationId.value;
   const team = selectedTeamId.value;
+  const generation = ++trialGeneration;
   trialBusy.value = true;
   trialError.value = '';
   try {
     const result = await activateOrganizationTeamTrial(
       organization, team, trialVenueTimezone.value, trialReason.value,
     );
-    if (organization === organizationId.value && team === selectedTeamId.value) {
+    if (generation === trialGeneration && canManageTeams.value && organization === organizationId.value && team === selectedTeamId.value) {
       trialStatus.value = result;
       trialState.value = 'idle';
     }
   } catch (reason) {
-    if (organization === organizationId.value && team === selectedTeamId.value)
+    if (generation === trialGeneration && canManageTeams.value && organization === organizationId.value && team === selectedTeamId.value)
       trialError.value = getErrorMessage(reason);
   } finally {
-    trialBusy.value = false;
+    if (generation === trialGeneration) trialBusy.value = false;
   }
 }
 
@@ -569,7 +610,7 @@ onBeforeUnmount(() => {
       No persistent Teams are available in this organization.
     </p>
 
-    <template v-if="canManageTeams && teamsOrganizationId === organizationId">
+    <template v-if="canManageTeams && listedTeamsOrganizationId === organizationId">
       <div class="scope-controls">
         <label>
           Team
@@ -579,7 +620,7 @@ onBeforeUnmount(() => {
             </option>
           </select>
         </label>
-        <label>
+        <label v-if="teamsOrganizationId === organizationId">
           Overs limit
           <input
             v-model.number="oversLimit"
