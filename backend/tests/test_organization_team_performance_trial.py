@@ -8,18 +8,16 @@ import datetime as dt
 import pytest
 from sqlalchemy import select
 
+from backend.services import game_completion_outbox
 from backend.services import organization_team_performance_trial_service as trial_service
 from backend.services.organization_team_performance_access import TeamPerformanceAccessError
 from backend.sql_app import models
-from backend.sql_app.crud import update_game as persist_sql_game
 from backend.tests.school_test_helpers import create_club, create_school, register_user
 from backend.tests.test_school_team_analytics import _hand_calculated_deliveries, _seed_team_game
 
 
 @pytest.fixture(autouse=True)
 def trusted_completion_clock(monkeypatch):
-    from backend.services import game_completion_outbox
-
     async def clock(_db):
         return trial_service._now()
 
@@ -53,7 +51,10 @@ async def _make_game(
         await db.commit()
         if complete:
             saved_game.status = models.GameStatus.completed
-            await persist_sql_game(db, saved_game)
+            # The application can replace global CRUD before test collection.
+            # Seed the real atomic SQL boundary independently of that test mode.
+            await game_completion_outbox.capture_game_completion(db, saved_game)
+            await db.commit()
     return team, game
 
 
@@ -659,7 +660,8 @@ def test_trial_processor_failure_does_not_break_free_completion_and_is_retriable
             persisted = await db.get(models.Game, game.id)
             assert persisted is not None
             persisted.status = models.GameStatus.completed
-            await persist_sql_game(db, persisted)
+            await game_completion_outbox.capture_game_completion(db, persisted)
+            await db.commit()
             await trial_service.handle_completed_game_after_free_commit(db, game.id)
             assert (await db.get(models.Game, game.id)).status == models.GameStatus.completed
 
