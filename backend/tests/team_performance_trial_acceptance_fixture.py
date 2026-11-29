@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -42,9 +43,12 @@ from backend.tests.test_school_match_setup import _seed_team
 
 ROOT = Path(__file__).resolve().parents[2]
 API_PORT = int(os.getenv("ISSUE644_FINAL_API_PORT", "8014"))
-assert API_PORT in {8014, 8024}
+assert API_PORT in {8014, 8015, 8024}
 API = f"http://127.0.0.1:{API_PORT}"
-CONTROL = "http://127.0.0.1:8016"
+UI_PORT = 3015 if API_PORT == 8015 else 3014
+CONTROL_PORT = 8017 if API_PORT == 8015 else 8016
+CONTROL = f"http://127.0.0.1:{CONTROL_PORT}"
+BROWSER_DIST = ROOT / "frontend/dist" / ("club" if API_PORT == 8015 else "")
 PRE_RECOVERY_REVISION = "9c05d220d8d4e2035b340cac04baafad36be52c5"
 
 
@@ -185,8 +189,8 @@ class PilotAcceptance:
             **os.environ,
             "CRICKSY_IN_MEMORY_DB": "0",
             "PYTHONPATH": str(root),
-            "BACKEND_CORS_ORIGINS": "http://127.0.0.1:3014",
-            "CRICKSY_SIO_CORS_ORIGINS": "http://127.0.0.1:3014",
+            "BACKEND_CORS_ORIGINS": f"http://127.0.0.1:{UI_PORT}",
+            "CRICKSY_SIO_CORS_ORIGINS": f"http://127.0.0.1:{UI_PORT}",
         }
         if root == ROOT:
             command = [
@@ -443,22 +447,23 @@ class PilotAcceptance:
                 except Exception:
                     self.send_error(500, "Acceptance control failed; inspect private test evidence")
 
-        self.controller = ThreadingHTTPServer(("127.0.0.1", 8016), Handler)
+        self.controller = ThreadingHTTPServer(("127.0.0.1", CONTROL_PORT), Handler)
         self.controller_thread = threading.Thread(target=self.controller.serve_forever, daemon=True)
         self.controller_thread.start()
 
     def run_browser(self):
-        assert API_PORT == 8014, "The real browser build targets the dedicated 8014 API"
+        assert API_PORT in {8014, 8015}, "Use a separate matching browser build for each API"
         docker = shutil.which("docker")
-        assert docker and (ROOT / "frontend/dist/index.html").exists()
+        assert docker and (BROWSER_DIST / "index.html").exists()
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            probe.bind(("127.0.0.1", 3014))
+            probe.bind(("127.0.0.1", UI_PORT))
         env = {
             **os.environ,
             "CYPRESS_trialFinal": json.dumps(
                 {
                     "kind": self.kind,
+                    "api": API,
                     "organization": self.organization["id"],
                     "team": self.team.id,
                     "opponent": self.opponent.id,
@@ -488,10 +493,11 @@ class PilotAcceptance:
             str(ROOT / "frontend"),
             "cypress/included:15.8.1",
             "-lc",
-            "npm run preview -- --host 127.0.0.1 --port 3014 --strictPort >/tmp/issue644-final-preview.log 2>&1 & "
+            f"npm run preview -- --host 127.0.0.1 --port {UI_PORT} --strictPort "
+            f"--outDir {shlex.quote(str(BROWSER_DIST))} >/tmp/issue644-final-preview.log 2>&1 & "
             "preview_pid=$!; trap 'kill $preview_pid 2>/dev/null || true' EXIT; "
             "npx cypress run --config-file cypress.config.mjs "
-            "--config baseUrl=http://127.0.0.1:3014,experimentalMemoryManagement=true,numTestsKeptInMemory=0 "
+            f"--config baseUrl=http://127.0.0.1:{UI_PORT},experimentalMemoryManagement=true,numTestsKeptInMemory=0 "
             "--spec cypress/e2e/school_club_trial_final_acceptance.cy.ts",
         ]
         try:

@@ -1,5 +1,6 @@
 type FinalTrialFixture = {
   kind: 'school' | 'club';
+  api?: string;
   organization: string;
   team: string;
   opponent: string;
@@ -9,7 +10,7 @@ type FinalTrialFixture = {
   history: string[];
 };
 
-const API = 'http://127.0.0.1:8014';
+let API = 'http://127.0.0.1:8014';
 
 // Enabled by the disposable PostgreSQL fixture, never by ordinary intercepted E2E.
 (Cypress.env('trialFinal') ? describe : describe.skip)(
@@ -185,8 +186,13 @@ const API = 'http://127.0.0.1:8014';
         cy.get('[data-testid="select-next-striker"]').select(1);
         cy.get('[data-testid="select-next-nonstriker"]').select(2);
         cy.get('[data-testid="select-opening-bowler"]').select(1);
+        cy.intercept('POST', '**/games/*/overs/start').as('inningsOpeningOver');
         cy.get('[data-testid="confirm-start-innings"]').click();
         cy.wait('@inningsStart').its('response.statusCode').should('eq', 200);
+        // Starting an innings also fetches its snapshot/ledger and starts the opening over.
+        // Wait for that real operation before checking that delivery submission is enabled.
+        cy.wait('@inningsOpeningOver').its('response.statusCode').should('eq', 200);
+        cy.get('[data-testid="modal-start-innings"]').should('not.exist');
         scoreInnings(fullSecond, 2);
         cy.get('[data-testid="scoreboard-result-banner"]').should('be.visible');
         cy.get('[data-testid="submit-delivery"]').should('be.disabled');
@@ -203,6 +209,7 @@ const API = 'http://127.0.0.1:8014';
 
     before(() => {
       fixture = Cypress.env('trialFinal') as FinalTrialFixture;
+      API = fixture.api ?? 'http://127.0.0.1:8014';
       prefix = `/${fixture.kind === 'school' ? 'schools' : 'clubs'}/${fixture.organization}`;
       trial = `/api/organizations/${fixture.organization}/team-performance/teams/${fixture.team}/trial`;
       availability = `/api/organizations/${fixture.organization}/team-performance/trial-availability`;
