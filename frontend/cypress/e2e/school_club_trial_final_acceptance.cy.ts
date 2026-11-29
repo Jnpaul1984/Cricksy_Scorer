@@ -265,6 +265,42 @@ let API = 'http://127.0.0.1:8014';
       }
     });
 
+    (Cypress.env('trialFinal')?.diagnostics ? it : it.skip)('keeps Submit disabled until the acknowledged over-start snapshot finishes', () => {
+      createMatch('2026-11-22').then(({ game, batters, bowlers }) => {
+        firstInnings(batters, bowlers);
+        for (let ball = 0; ball < 6; ball += 1) {
+          cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
+          cy.wait('@ball').its('response.statusCode').should('eq', 200);
+        }
+        cy.get('body').should((body) => {
+          expect(body.find('[data-testid="modal-start-over"], [data-testid="btn-open-start-over"]').length).to.be.greaterThan(0);
+        });
+        cy.get('body').then((body) => {
+          if (!body.find('[data-testid="modal-start-over"]').length)
+            cy.get('[data-testid="btn-open-start-over"]').click();
+        });
+        cy.get('[data-testid="modal-start-over"]').should('be.visible');
+        cy.get('[data-testid="select-next-over-bowler"] option:not(:disabled)').then((options) => {
+          const value = [...options].find((option) => (option as HTMLOptionElement).value)?.getAttribute('value');
+          expect(value).to.be.a('string').and.not.be.empty;
+          cy.get('[data-testid="select-next-over-bowler"]').select(String(value));
+        });
+        // Delay only the real response; keep its actual body and authorization.
+        cy.intercept('GET', `**/games/${game}/snapshot`, (req) => {
+          req.continue((res) => { res.setDelay(4000); });
+        }).as('delayedSnapshot');
+        cy.intercept('POST', `**/games/${game}/overs/start`).as('acknowledgedOver');
+        cy.get('[data-testid="confirm-start-over"]').click();
+        cy.wait('@acknowledgedOver').its('response.statusCode').should('eq', 200);
+        cy.get('[data-testid="submit-delivery"]').should('be.disabled');
+        cy.get('[data-testid="modal-start-over"]').should('be.visible');
+        cy.wait('@delayedSnapshot').its('response.statusCode').should('eq', 200);
+        cy.get('[data-testid="modal-start-over"]').should('not.exist');
+        cy.get('[data-testid="submit-delivery"]').should('not.be.disabled').click();
+        cy.wait('@ball').its('response.statusCode').should('eq', 200);
+      });
+    });
+
     (Cypress.env('trialFinal')?.diagnostics ? it.skip : it)('rehearses natural scoring, admin activation, restart recovery, rolling retention and rollback', () => {
       cy.intercept('POST', '**/games/*/results', () => {
         throw new Error('Natural acceptance must never post a manually supplied result');
