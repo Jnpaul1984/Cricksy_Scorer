@@ -1117,7 +1117,9 @@ class OperationalIncident(Base):
     __tablename__ = "operational_incidents"
     __table_args__ = (
         CheckConstraint(
-            "source_kind IN ('service','dispatch') AND code IN ('dispatch_failed','review_required','pending_aging','worker_error','monitor_incomplete','heartbeat_missing')",
+            "source_kind IN ('service','dispatch') AND code IN "
+            "('dispatch_failed','review_required','pending_aging','worker_error',"
+            "'monitor_incomplete','heartbeat_missing')",
             name="ck_incident_source_code",
         ),
         CheckConstraint(
@@ -1149,11 +1151,15 @@ class OperationalIncidentEvent(Base):
     __tablename__ = "operational_incident_events"
     __table_args__ = (
         CheckConstraint(
-            "sequence >= 1 AND kind IN ('detected','observed','reopened','escalated','acknowledge','disposition','resolve','pause','resume')",
+            "sequence >= 1 AND kind IN ('detected','observed','reopened','escalated',"
+            "'acknowledge','disposition','resolve','pause','resume')",
             name="ck_incident_event_kind",
         ),
         CheckConstraint(
-            "(actor_kind='human' AND request_key IS NOT NULL AND request_hash IS NOT NULL AND source_audit_id IS NULL) OR (actor_kind='service' AND source_audit_id IS NOT NULL AND request_key IS NULL AND request_hash IS NULL) OR (actor_kind='system' AND source_audit_id IS NULL AND request_key IS NULL AND request_hash IS NULL)",
+            "(actor_kind='human' AND request_key IS NOT NULL AND request_hash IS NOT NULL "
+            "AND source_audit_id IS NULL) OR (actor_kind='service' AND source_audit_id IS NOT NULL "
+            "AND request_key IS NULL AND request_hash IS NULL) OR (actor_kind='system' "
+            "AND source_audit_id IS NULL AND request_key IS NULL AND request_hash IS NULL)",
             name="ck_incident_event_receipt",
         ),
         UniqueConstraint("incident_id", "sequence", name="uq_incident_sequence"),
@@ -1161,7 +1167,9 @@ class OperationalIncidentEvent(Base):
             "actor_kind IN ('human','service','system')", name="ck_incident_actor_kind"
         ),
         CheckConstraint(
-            "(actor_kind='human' AND actor_user_id IS NOT NULL AND principal_id IS NULL) OR (actor_kind='service' AND actor_user_id IS NULL AND principal_id IS NOT NULL) OR (actor_kind='system' AND actor_user_id IS NULL AND principal_id IS NULL)",
+            "(actor_kind='human' AND actor_user_id IS NOT NULL AND principal_id IS NULL) OR "
+            "(actor_kind='service' AND actor_user_id IS NULL AND principal_id IS NOT NULL) OR "
+            "(actor_kind='system' AND actor_user_id IS NULL AND principal_id IS NULL)",
             name="ck_incident_actor",
         ),
     )
@@ -1200,7 +1208,8 @@ class OperationalNotification(Base):
     __tablename__ = "operational_notification_outbox"
     __table_args__ = (
         CheckConstraint(
-            "(state='leased' AND lease_id IS NOT NULL AND lease_until IS NOT NULL) OR (state!='leased' AND lease_id IS NULL AND lease_until IS NULL)",
+            "(state='leased' AND lease_id IS NOT NULL AND lease_until IS NOT NULL) OR "
+            "(state!='leased' AND lease_id IS NULL AND lease_until IS NULL)",
             name="ck_notification_lease",
         ),
         UniqueConstraint("event_id", "channel", "target", name="uq_incident_notification"),
