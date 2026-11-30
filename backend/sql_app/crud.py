@@ -1,4 +1,5 @@
 # sql_app/crud.py
+import contextlib
 import json
 from typing import Any, cast
 
@@ -126,7 +127,20 @@ async def update_game(db: AsyncSession, game_model: models.Game) -> models.Game:
 
     from backend.services.game_completion_outbox import capture_game_completion
 
-    await capture_game_completion(db, game_model)
+    try:
+        await capture_game_completion(db, game_model)
+    except Exception:
+        # No raw exception, match data or remote IO in the scoring transaction.
+        # Re-raise unchanged: mandatory proof failure still prevents completion.
+        import logging
+
+        # A broken local log handler cannot replace the original failure.
+        with contextlib.suppress(Exception):
+            logging.getLogger(__name__).critical(
+                "completion_proof_persistence_failed: mandatory proof persistence failed",
+                extra={"event_code": "completion_proof_persistence_failed"},
+            )
+        raise
     db.add(game_model)
     await db.commit()
     await db.refresh(game_model)

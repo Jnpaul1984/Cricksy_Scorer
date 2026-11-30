@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -189,22 +190,47 @@ asyncio.run(run())
     asyncio.run(inspect())
 
 
+@pytest.mark.parametrize("broken_log_handler", [False, True])
 def test_mandatory_evidence_failure_rolls_back_game_and_allows_retry(
-    school_client, monkeypatch, case
+    school_client, monkeypatch, case, caplog, broken_log_handler
 ):
     owner, operator, _, org, team, base, clock = case()
     original = outbox.capture_game_completion
-    monkeypatch.setattr(outbox, "capture_game_completion", fail_capture)
+    failure = RuntimeError("Synthetic capture outage")
+
+    def fail_mandatory_capture(*args, **kwargs):
+        raise failure
+
+    def fail_logging(*args, **kwargs):
+        raise RuntimeError("Synthetic log handler failure")
+
+    monkeypatch.setattr(outbox, "capture_game_completion", fail_mandatory_capture)
+    if broken_log_handler:
+        monkeypatch.setattr(logging.getLogger("backend.sql_app.crud"), "critical", fail_logging)
     clock["now"] += dt.timedelta(hours=5)
     _, game = asyncio.run(
         _make_game(school_client, org["id"], owner.id, clock["now"].date(), team, complete=False)
     )
-    with pytest.raises(RuntimeError, match="Synthetic capture outage"):
+    with pytest.raises(RuntimeError, match="Synthetic capture outage") as raised:
         school_client.post(
             f"/games/{game.id}/results",
             headers=owner.headers,
             json={"match_id": game.id, "team_a_score": 20, "team_b_score": 10},
         )
+    assert raised.value is failure
+    telemetry = [
+        record
+        for record in caplog.records
+        if getattr(record, "event_code", None) == "completion_proof_persistence_failed"
+    ]
+    if broken_log_handler:
+        assert telemetry == []
+    else:
+        assert len(telemetry) == 1
+        assert telemetry[0].levelname == "CRITICAL"
+        assert telemetry[0].exc_info is None
+        assert "Synthetic capture outage" not in telemetry[0].getMessage()
+        assert game.id not in telemetry[0].getMessage()
 
     async def check():
         async with school_client.session_maker() as db:
