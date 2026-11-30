@@ -39,6 +39,9 @@ class Settings(BaseSettings):
         alias="BACKEND_CORS_ORIGINS",
     )
     IN_MEMORY_DB: bool = Field(default=False, alias="CRICKSY_IN_MEMORY_DB")
+    RECOVERY_SERVICE_AUTH_ENABLED: bool = False
+    RECOVERY_SERVICE_MUTATIONS_ENABLED: bool = False
+    RECOVERY_SERVICE_TOKEN_SECONDS: int = Field(default=300, ge=30, le=300)
     # Internal OR-1 primitives only: no route, worker or scheduler enables them.
     RECOVERY_MAX_SELECTED: int = Field(default=50, ge=1, le=50)
     RECOVERY_MAX_RETRIES: int = Field(default=5, ge=1, le=5)
@@ -49,6 +52,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_recovery_limits(self):
+        if self.RECOVERY_SERVICE_MUTATIONS_ENABLED and not self.RECOVERY_SERVICE_AUTH_ENABLED:
+            raise ValueError("Recovery service mutations require service authentication")
         delays = self.RECOVERY_RETRY_DELAYS_SECONDS
         if (
             len(delays) != self.RECOVERY_MAX_RETRIES

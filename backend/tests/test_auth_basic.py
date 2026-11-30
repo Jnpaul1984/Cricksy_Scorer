@@ -94,3 +94,22 @@ def test_me_endpoint_requires_valid_token(client: TestClient) -> None:
     me = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert me.status_code == 200
     assert me.json()["email"] == "dave@example.com"
+
+
+@pytest.mark.parametrize("claim", ["purpose", "aud", "principal_type"])
+def test_machine_claims_cannot_authenticate_as_human(client: TestClient, claim: str) -> None:
+    from backend.security import create_access_token
+
+    client.post(
+        "/auth/register",
+        json={"email": "machine-boundary@example.com", "password": "synthetic-password"},
+    )
+    login = client.post(
+        "/auth/login",
+        data={"username": "machine-boundary@example.com", "password": "synthetic-password"},
+    )
+    user = client.get(
+        "/auth/me", headers={"Authorization": "Bearer " + login.json()["access_token"]}
+    ).json()
+    token = create_access_token({"sub": user["id"], claim: "completion-recovery"})
+    assert client.get("/auth/me", headers={"Authorization": "Bearer " + token}).status_code == 401

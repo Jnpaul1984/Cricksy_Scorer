@@ -102,8 +102,8 @@ jobs:
 
       - name: Lint OR-1 runtime and migration explicitly
         run: |
-          ruff check backend/config/settings.py backend/services/team_performance_recovery_operations.py backend/services/organization_team_performance_trial_service.py backend/sql_app/models.py backend/sql_app/crud.py backend/alembic/versions/20261130010000_completion_recovery_operations.py
-          ruff format --check backend/services/team_performance_recovery_operations.py backend/alembic/versions/20261130010000_completion_recovery_operations.py
+          ruff check backend/config/settings.py backend/services/team_performance_recovery_operations.py backend/services/organization_team_performance_trial_service.py backend/sql_app/models.py backend/sql_app/crud.py backend/alembic/versions/20261130010000_completion_recovery_operations.py backend/security.py backend/security_service.py backend/routes/service_auth.py backend/routes/completion_recovery_service.py backend/api/schemas/completion_recovery_service.py backend/alembic/versions/20261130020000_recovery_service_identity.py
+          ruff format --check backend/services/team_performance_recovery_operations.py backend/alembic/versions/20261130010000_completion_recovery_operations.py backend/security_service.py backend/routes/service_auth.py backend/routes/completion_recovery_service.py backend/api/schemas/completion_recovery_service.py backend/alembic/versions/20261130020000_recovery_service_identity.py
 
       - name: mypy (strict-ish)
         working-directory: backend
@@ -500,7 +500,7 @@ jobs:
           PHASE7B_POSTGRES_MIGRATED_TESTS: "1"
           APP_SECRET_KEY: school-ci-test-secret-not-for-production
           PYTHONPATH: ${{ github.workspace }}
-        run: pytest -q tests/test_organization_team_performance_recovery_operations.py
+        run: pytest -q tests/test_organization_team_performance_recovery_operations.py tests/test_recovery_service_authorization.py
 
   frontend-build:
     name: Frontend (build + type-check)

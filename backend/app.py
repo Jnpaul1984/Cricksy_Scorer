@@ -44,6 +44,8 @@ from backend.routes.ball_clustering import router as ball_clustering_router
 from backend.routes.sponsor_rotation import router as sponsor_rotation_router
 from backend.routes.branding import router as branding_router
 from backend.routes.auth_router import router as auth_router
+from backend.routes.service_auth import router as service_auth_router
+from backend.routes.completion_recovery_service import router as completion_recovery_service_router
 from backend.routes.beta_access import router as beta_access_router
 from backend.routes.billing import router as billing_router
 from backend.routes.coach_notes import router as coach_notes_router
@@ -462,6 +464,8 @@ def create_app(
 
     # Include routers
     fastapi_app.include_router(auth_router)
+    fastapi_app.include_router(service_auth_router)
+    fastapi_app.include_router(completion_recovery_service_router)
     fastapi_app.include_router(games_dls_router)
     fastapi_app.include_router(interruptions_router)
     fastapi_app.include_router(games_router)
