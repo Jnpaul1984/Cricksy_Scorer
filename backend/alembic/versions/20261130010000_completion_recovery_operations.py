@@ -79,6 +79,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("ordinal", sa.Integer(), nullable=False),
+        sa.Column("dispatch_attempts", sa.Integer(), nullable=False),
         sa.Column("fence", sa.BigInteger(), nullable=False),
         sa.Column("reserved_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("deadline_at", sa.DateTime(timezone=True), nullable=False),
@@ -87,6 +88,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("evidence_id", "ordinal", name="uq_recovery_proof_ordinal"),
         sa.UniqueConstraint("run_id", "evidence_id", name="uq_recovery_run_proof"),
         sa.CheckConstraint("ordinal BETWEEN 0 AND 5", name="ck_recovery_attempt_ordinal"),
+        sa.CheckConstraint("dispatch_attempts >= 0", name="ck_recovery_dispatch_version"),
         sa.CheckConstraint(
             "outcome IN ('reserved', 'processed', 'failed', 'review_required', 'deferred', "
             "'interrupted', 'deadline', 'superseded')",

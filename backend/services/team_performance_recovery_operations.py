@@ -475,6 +475,7 @@ async def reserve_next(db: AsyncSession, *, run_id: str, owner: str) -> Reservat
                 run_id=run.id,
                 evidence_id=proof.id,
                 ordinal=ordinal,
+                dispatch_attempts=dispatch.attempts,
                 fence=run.fence,
                 reserved_at=now,
                 deadline_at=deadline,
@@ -586,6 +587,11 @@ async def execute_reserved(db: AsyncSession, reservation: Reservation) -> str:
                     outcome = "superseded"
                 elif dispatch.state == "review_required":
                     raise RecoveryDeferred("Review requires a human operator")
+                elif dispatch.attempts != attempt.dispatch_attempts:
+                    # A manual/immediate failure after reservation changes both
+                    # retry timing and initial-vs-retry classification. Do not
+                    # turn that reservation into an uncooled hidden retry.
+                    outcome = "superseded"
                 else:
                     token = _automatic.set(reservation)
                     try:

@@ -402,6 +402,30 @@ async def test_manual_overlap_supersedes_reserved_work_without_budget_refund(har
         assert dispatch.attempts == 2  # original + manual; automatic was a no-op
 
 
+@pytest.mark.parametrize("original_state", ["pending", "failed"])
+async def test_manual_failure_after_reservation_cannot_receive_an_immediate_hidden_retry(
+    harness, monkeypatch, original_state
+):
+    clock, operator = harness
+    proof_id = await seed(clock, state=original_state)
+    run = await begin()
+    reservation = await reserve(run)
+    monkeypatch.setattr(trials, "record_completion_events", fail_projection)
+    result = await call(
+        trials.reconcile_completions,
+        operator_user_id=operator,
+        reason="Manual attempt fails while automatic work is reserved",
+        limit=1,
+    )
+    assert result["failed"] == 1
+    assert await call(ops.execute_reserved, reservation) == "superseded"
+    await finish(run)
+    async with SessionLocal() as db:
+        dispatch = await db.get(models.GameCompletionDispatch, proof_id)
+        assert dispatch.state == "failed"
+        assert dispatch.attempts == (1 if original_state == "pending" else 2)
+
+
 async def test_immutable_operational_history_and_downgrade_refusal(harness):
     clock, _ = harness
     proof_id = await seed(clock)

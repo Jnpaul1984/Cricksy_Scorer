@@ -934,6 +934,7 @@ class CompletionRecoveryAttempt(Base):
         UniqueConstraint("evidence_id", "ordinal", name="uq_recovery_proof_ordinal"),
         UniqueConstraint("run_id", "evidence_id", name="uq_recovery_run_proof"),
         CheckConstraint("ordinal BETWEEN 0 AND 5", name="ck_recovery_attempt_ordinal"),
+        CheckConstraint("dispatch_attempts >= 0", name="ck_recovery_dispatch_version"),
         CheckConstraint(
             "outcome IN ('reserved', 'processed', 'failed', 'review_required', 'deferred', "
             "'interrupted', 'deadline', 'superseded')",
@@ -948,6 +949,7 @@ class CompletionRecoveryAttempt(Base):
         ForeignKey("game_completion_evidence.id", ondelete="RESTRICT"), nullable=False
     )
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    dispatch_attempts: Mapped[int] = mapped_column(Integer, nullable=False)
     fence: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reserved_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     deadline_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
