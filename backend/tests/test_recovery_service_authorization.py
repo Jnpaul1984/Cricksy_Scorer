@@ -299,7 +299,15 @@ async def test_each_operation_checks_its_own_permission(
     assert await count(models.RecoveryServiceAudit) == before
 
 
-@pytest.mark.parametrize("path", ["/auth/me", "/api/admin/team-performance/completion-recovery"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/auth/me",
+        "/api/admin/team-performance/completion-recovery",
+        "/api/admin/operational-incidents",
+        "/api/admin/operational-incidents/private/deliveries",
+    ],
+)
 async def test_service_token_rejected_by_human_routes(identity, school_client, path):
     response = school_client.get(path, headers={"Authorization": "Bearer " + identity["token"]})
     assert response.status_code == 401, response.text
@@ -686,7 +694,13 @@ async def test_immutable_history_and_populated_downgrade_refusal(identity):
     assert result.returncode != 0
     assert "Cannot downgrade with recovery service identity or history" in result.stderr
     async with SessionLocal() as db:
-        assert await db.scalar(text("SELECT version_num FROM alembic_version")) == "20261130020000"
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        assert (
+            await db.scalar(text("SELECT version_num FROM alembic_version"))
+            == ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+        )
 
 
 async def migration(action, target):

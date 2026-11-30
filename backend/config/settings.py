@@ -44,6 +44,19 @@ class Settings(WorkerSettings):
     RECOVERY_SERVICE_AUTH_ENABLED: bool = False
     RECOVERY_SERVICE_MUTATIONS_ENABLED: bool = False
     RECOVERY_SERVICE_TOKEN_SECONDS: int = Field(default=300, ge=30, le=300)
+    # OR-4 records/worker and delivery are independent, default-off gates.
+    OPERATIONAL_INCIDENTS_ENABLED: bool = False
+    INCIDENT_WORKER_ENABLED: bool = False
+    INCIDENT_DELIVERY_ENABLED: bool = False
+    INCIDENT_PENDING_SECONDS: int = Field(default=120, ge=120, le=86400)
+    INCIDENT_HEARTBEAT_SECONDS: int = Field(default=180, ge=120, le=86400)
+    INCIDENT_ACK_SECONDS: int = Field(default=300, ge=30, le=86400)
+    INCIDENT_ESCALATION_SECONDS: int = Field(default=900, ge=60, le=86400)
+    INCIDENT_POLL_SECONDS: int = Field(default=60, ge=1, le=300)
+    INCIDENT_SCAN_LIMIT: int = Field(default=250, ge=1, le=250)
+    INCIDENT_DELIVERY_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=5)
+    INCIDENT_DELIVERY_LEASE_SECONDS: int = Field(default=30, ge=5, le=30)
+    INCIDENT_NOTIFICATION_CHANNELS: tuple[str, ...] = ("email", "mobile")
     # Internal OR-1 primitives only: no route, worker or scheduler enables them.
     RECOVERY_MAX_SELECTED: int = Field(default=50, ge=1, le=50)
     RECOVERY_MAX_RETRIES: int = Field(default=5, ge=1, le=5)
@@ -54,6 +67,17 @@ class Settings(WorkerSettings):
 
     @model_validator(mode="after")
     def validate_recovery_limits(self):
+        if (
+            self.INCIDENT_WORKER_ENABLED or self.INCIDENT_DELIVERY_ENABLED
+        ) and not self.OPERATIONAL_INCIDENTS_ENABLED:
+            raise ValueError("Incident worker/delivery requires incident management")
+        if (
+            not self.INCIDENT_NOTIFICATION_CHANNELS
+            or len(set(self.INCIDENT_NOTIFICATION_CHANNELS))
+            != len(self.INCIDENT_NOTIFICATION_CHANNELS)
+            or not set(self.INCIDENT_NOTIFICATION_CHANNELS) <= {"email", "mobile"}
+        ):
+            raise ValueError("Incident channels must be unique email/mobile values")
         if self.RECOVERY_SERVICE_MUTATIONS_ENABLED and not self.RECOVERY_SERVICE_AUTH_ENABLED:
             raise ValueError("Recovery service mutations require service authentication")
         delays = self.RECOVERY_RETRY_DELAYS_SECONDS
