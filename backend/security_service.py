@@ -401,6 +401,24 @@ async def invoke(
                 if existing:
                     if existing.request_hash != fingerprint or existing.operation != capability:
                         raise HTTPException(409, "Recovery request idempotency conflict")
+                    # A receipt is not a grant. Rotation may have removed its
+                    # Team even though this principal still has the capability.
+                    if capability == "reserve" and existing.response.get("reservation"):
+                        await require_proof(
+                            db,
+                            existing.response["reservation"]["evidence_id"],
+                            _grants(principal.team_scopes),
+                        )
+                    elif capability == "execute":
+                        previous_attempt = await db.get(
+                            models.CompletionRecoveryAttempt, payload["attempt_id"]
+                        )
+                        if previous_attempt is None:
+                            raise denied(403)
+                        await require_proof(
+                            db, previous_attempt.evidence_id, _grants(principal.team_scopes)
+                        )
+                    await _authorize(db, raw, capability)
                     return existing.response
                 audit_id = str(uuid.uuid4())
                 delegation = ops._delegated.set(transaction)

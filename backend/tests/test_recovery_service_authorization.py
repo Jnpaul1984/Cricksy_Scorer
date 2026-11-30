@@ -397,6 +397,47 @@ async def test_concurrent_replay_does_not_double_reserve(identity):
     assert await count(models.CompletionRecoveryAttempt) == 1
 
 
+@pytest.mark.parametrize("capability", ["reserve", "execute"])
+async def test_replayed_proof_receipt_revalidates_current_grants(identity, capability):
+    await proof(identity)
+    await begin(identity)
+    reserved = await invoke(
+        identity, "reserve", request_id="durable-reservation", run_id="synthetic-run"
+    )
+    attempt_id = reserved["reservation"]["id"]
+    if capability == "execute":
+        await invoke(
+            identity,
+            "execute",
+            request_id="durable-execution",
+            run_id="synthetic-run",
+            attempt_id=attempt_id,
+        )
+    await call(
+        service.change_identity,
+        operator_user_id=identity["operator"],
+        principal_id=identity["principal"],
+        operation="rotate",
+        credential=OTHER_SECRET,
+        expires_at=identity["clock"]["now"] + dt.timedelta(days=1),
+        capabilities=sorted(service.CAPABILITIES),
+        team_scopes=[{"organization_id": "other", "team_id": "other"}],
+    )
+    raw = (await mint(credential=OTHER_SECRET))["access_token"]
+    payload = {"attempt_id": attempt_id} if capability == "execute" else {}
+    with pytest.raises(HTTPException) as caught:
+        await invoke(
+            identity,
+            capability,
+            raw=raw,
+            request_id="durable-execution" if capability == "execute" else "durable-reservation",
+            run_id="synthetic-run",
+            **payload,
+        )
+    assert caught.value.status_code == 403
+    assert await count(models.CompletionRecoveryAttempt) == 1
+
+
 async def test_expiry_and_rotation_invalidate_old_tokens(identity):
     await call(
         service.change_identity,
