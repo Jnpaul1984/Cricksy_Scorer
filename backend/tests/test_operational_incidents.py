@@ -580,3 +580,23 @@ async def test_gate_change_during_ingestion_rolls_back_receipt_and_incident(
             )
         )
         assert not await db.scalar(select(m.OperationalIncident))
+
+
+async def test_heartbeat_capability_cannot_be_promoted_to_incident_reporting(
+    incident_case, monkeypatch
+):
+    from backend.tests.test_recovery_service_authorization import identity as fixture, invoke, mint
+
+    identity = await fixture.__wrapped__(monkeypatch)
+    token = await mint(scopes=["heartbeat"])
+    limited = {**identity, "token": token["access_token"]}
+    with pytest.raises(HTTPException) as error:
+        await invoke(limited, "incident:report", code="worker_error")
+    assert error.value.status_code == 403
+    # OR-2's shared report schema permits this code, but heartbeat authority
+    # must not grant the separate incident:report capability indirectly.
+    await invoke(limited, "heartbeat", code="worker_error")
+    await invoke(limited, "heartbeat", code="alive")
+    async with SessionLocal() as db:
+        assert not await db.scalar(select(m.OperationalIncident))
+        assert (await db.get(m.OperationalMonitorState, identity["principal"])).last_heartbeat_at

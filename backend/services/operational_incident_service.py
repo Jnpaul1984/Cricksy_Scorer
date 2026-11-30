@@ -191,7 +191,7 @@ async def ingest_service(db, *, principal_id, capability, payload, result, audit
             code = "monitor_incomplete"
     elif capability == "heartbeat" and payload.get("code") == "alive":
         state.last_heartbeat_at = now
-    else:
+    elif capability == "incident:report":
         code = payload.get("code")
     if code in CODES:
         await observe(
