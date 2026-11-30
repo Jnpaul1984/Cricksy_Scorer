@@ -277,6 +277,7 @@ async def test_pause_resume_atomic_human_audit_and_no_gate_activation(incident_c
         and settings.RECOVERY_SERVICE_MUTATIONS_ENABLED is False
     )
     assert settings.WORKER_ENABLED is False
+    assert (await call(service.listing, user_id=incident_case["admin"]))["recovery"]["paused"] is False
 
 
 async def test_review_required_never_auto_resolved_or_repaired(incident_case):

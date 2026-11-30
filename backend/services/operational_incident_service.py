@@ -413,6 +413,7 @@ async def listing(db, *, user_id, limit=50, offset=0, state=None):
             )
         ).all()
         ctl = await db.get(m.OperationalIncidentControl, "global")
+        recovery = await db.get(m.CompletionRecoveryControl, "global")
         delivery = (
             await db.execute(
                 select(m.OperationalNotification.state, func.count()).group_by(
@@ -421,6 +422,7 @@ async def listing(db, *, user_id, limit=50, offset=0, state=None):
             )
         ).all()
         return {
+            "recovery": {"paused": recovery.paused if recovery else True},
             "items": [snapshot(row) for row in items],
             "total": await db.scalar(count),
             "limit": limit,

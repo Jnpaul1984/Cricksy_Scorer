@@ -25,6 +25,7 @@ export interface IncidentEvent {
   recorded_at: string;
 }
 export interface IncidentList {
+  recovery?: { paused: boolean };
   items: OperationalIncident[];
   total: number;
   limit: number;

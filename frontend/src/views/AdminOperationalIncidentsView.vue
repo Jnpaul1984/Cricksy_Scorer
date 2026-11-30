@@ -151,6 +151,7 @@ onBeforeUnmount(clear);
       <p>Private operations. Incident decisions do not alter evidence or trial consumption.</p>
       <p data-test="monitoring-status">Monitoring coverage: unknown. Bounded scans cannot establish a healthy system.</p>
       <p v-if="list">Last detection: {{ list.monitoring.last_detection_at || 'Not observed' }}. Notification provider: {{ list.delivery.provider_configured ? 'Configured' : 'Unavailable' }}. Delivery {{ list.delivery.enabled ? 'enabled' : 'disabled' }}.</p>
+      <p v-if="list?.recovery">Recovery control: {{ list.recovery.paused ? 'Paused' : 'Unpaused' }}. This does not establish worker or service availability.</p>
       <p v-if="message" role="alert">{{ message }}</p>
       <p v-if="loading" role="status">Loading operational records…</p>
       <label>State <select v-model="state" :disabled="busy || uncertain"><option value="">All</option><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option><option value="disposed">Disposed</option></select></label>
