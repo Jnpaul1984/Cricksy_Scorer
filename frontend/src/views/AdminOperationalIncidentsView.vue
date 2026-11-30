@@ -40,7 +40,9 @@ function clear() {
 }
 function failure(error: unknown) {
   const status = (error as { status?: number })?.status;
-  if (status === 401 || status === 403) {
+  const disabled = status === 503 && (error as { detail?: unknown })?.detail === 'Operational incidents are disabled';
+  // The existing active-user dependency uses 400 for a deactivated account.
+  if (status === 400 || status === 401 || status === 403 || disabled) {
     clear();
     message.value = 'Administrative access is unavailable.';
   } else {

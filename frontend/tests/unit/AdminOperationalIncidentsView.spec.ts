@@ -90,12 +90,21 @@ describe('Private operational incidents', () => {
     expect(wrapper.get('[data-test=incident-detail]').text()).toContain('dispatch_failed');
     expect(wrapper.get('[data-test=incident-detail]').text()).not.toContain('monitor_incomplete');
   });
-  it('clears private state when API authorization is revoked', async () => {
+  it.each([400, 401, 403])('clears private state when API authorization returns %s', async (status) => {
     const wrapper = start(); await flushPromises();
-    vi.mocked(api.getIncident).mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));
+    vi.mocked(api.getIncident).mockRejectedValueOnce(Object.assign(new Error('unavailable'), { status }));
     await wrapper.get('[data-test=incident-incident-a]').trigger('click'); await flushPromises();
     expect(wrapper.text()).toContain('Administrative access is unavailable');
     expect(wrapper.find('[data-test=incident-incident-a]').exists()).toBe(false);
+  });
+  it('clears private detail when the incident service gate is disabled', async () => {
+    const wrapper = start(); await flushPromises();
+    await wrapper.get('[data-test=incident-incident-a]').trigger('click'); await flushPromises();
+    vi.mocked(api.actOnIncident).mockRejectedValueOnce(Object.assign(new Error('disabled'), { status: 503, detail: 'Operational incidents are disabled' }));
+    await button(wrapper, 'Acknowledge').trigger('click'); await flushPromises();
+    expect(wrapper.find('[data-test=incident-detail]').exists()).toBe(false);
+    expect(wrapper.find('[data-test=incident-incident-a]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('Reconcile pending action');
   });
   it('loads retained older events by sequence without replacing the current incident', async () => {
     vi.mocked(api.getIncident).mockResolvedValueOnce({ ...detail, incident: { ...incident, version: 101 }, events: [{ ...detail.events[0], sequence: 101 }], events_complete: false }).mockResolvedValueOnce({ ...detail, events: [{ ...detail.events[0], id: 'older', sequence: 100 }] });
