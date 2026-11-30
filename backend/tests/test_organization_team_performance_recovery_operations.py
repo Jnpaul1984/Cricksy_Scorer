@@ -22,6 +22,7 @@ from backend.sql_app import models
 from backend.sql_app.database import SessionLocal, get_engine, reset_engine
 from backend.tests import test_organization_team_performance_completion_recovery as completion_cases
 from backend.tests.test_organization_team_performance_completion_recovery import complete
+from backend.tests.test_organization_team_performance_trial import _make_game
 
 pytestmark = pytest.mark.skipif(
     os.getenv("PHASE7B_POSTGRES_MIGRATED_TESTS") != "1",
@@ -871,3 +872,79 @@ def test_execution_guard_refuses_unreserved_earlier_mutation(
 
     asyncio.run(scenario())
     assert school_client.get(base, headers=owner.headers).json()["games_used"] == 0
+
+
+@pytest.mark.parametrize("kind", ["school", "club"])
+def test_another_active_team_consumes_while_first_team_is_paused(
+    school_client, monkeypatch, case, kind
+):
+    owner, operator, _, org, team, base, clock = case(kind)
+
+    async def prepare_other_team():
+        other = None
+        for day in range(18, 23):
+            other, _ = await _make_game(
+                school_client, org["id"], owner.id, dt.date(2026, 11, day), other
+            )
+        return other
+
+    other = asyncio.run(prepare_other_team())
+    clock["now"] += dt.timedelta(hours=1)
+    other_base = f'/api/organizations/{org["id"]}/team-performance/teams/{other.id}/trial'
+    response = school_client.post(
+        other_base + "/activate",
+        headers=owner.headers,
+        json={"venue_timezone": "Etc/UTC", "reason": "Independent synthetic Team"},
+    )
+    assert response.status_code == 200, response.text
+    assert (
+        school_client.post(
+            "/api/admin/team-performance/completion-recovery/reconcile",
+            headers=operator.headers,
+            json={"reason": "Drain prerequisites", "limit": 100},
+        ).status_code
+        == 200
+    )
+    recorder = trials.record_completion_events
+    monkeypatch.setattr(trials, "record_completion_events", fail_projection)
+    blocked, response = complete(school_client, owner, org, team, clock)
+    assert response.status_code == 201
+    progressing, response = complete(school_client, owner, org, other, clock)
+    assert response.status_code == 201
+    monkeypatch.setattr(trials, "record_completion_events", recorder)
+
+    async def recover():
+        clock["now"] += dt.timedelta(seconds=121)
+
+        async def now(_db):
+            return clock["now"]
+
+        monkeypatch.setattr(ops, "_clock", now)
+        async with SessionLocal() as db:
+            blocked_id = await db.scalar(
+                select(models.GameCompletionEvidence.id).where(
+                    models.GameCompletionEvidence.game_id == blocked.id
+                )
+            )
+        await call(
+            ops.set_pause, paused=False, operator_user_id=operator.id, reason="Synthetic run"
+        )
+        await call(
+            ops.set_pause,
+            evidence_id=blocked_id,
+            paused=True,
+            operator_user_id=operator.id,
+            reason="First Team held",
+        )
+        run = await begin()
+        reservation = await reserve(run)
+        async with SessionLocal() as db:
+            proof = await db.get(models.GameCompletionEvidence, reservation.evidence_id)
+            assert proof.game_id == progressing.id
+        assert await call(ops.execute_reserved, reservation) == "processed"
+        assert await reserve(run) is None
+        assert (await finish(run))["outcomes"] == {"processed": 1}
+
+    asyncio.run(recover())
+    assert school_client.get(base, headers=owner.headers).json()["games_used"] == 0
+    assert school_client.get(other_base, headers=owner.headers).json()["games_used"] == 1

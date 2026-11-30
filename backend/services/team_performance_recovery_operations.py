@@ -175,8 +175,11 @@ async def set_pause(
         control = await _control(db)
         await trials._operator(db, operator_user_id)
         reason = trials._reason(reason)
-        target = await _state(db, evidence_id) if evidence_id is not None else control
-        target.paused = paused
+        if evidence_id is None:
+            control.paused = paused
+        else:
+            proof_state = await _state(db, evidence_id)
+            proof_state.paused = paused
         _audit(
             db,
             await _clock(db),
