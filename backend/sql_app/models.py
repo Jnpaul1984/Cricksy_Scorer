@@ -975,7 +975,8 @@ class CompletionRecoveryOperationAudit(Base):
             initially="DEFERRED",
         ),
         CheckConstraint(
-            "(service_principal_id IS NULL AND service_token_id IS NULL AND service_audit_id IS NULL) OR "
+            "(service_principal_id IS NULL AND service_token_id IS NULL "
+            "AND service_audit_id IS NULL) OR "
             "(actor_user_id IS NULL AND service_principal_id IS NOT NULL AND "
             "service_token_id IS NOT NULL AND service_audit_id IS NOT NULL)",
             name="ck_recovery_operation_actor",
@@ -1072,8 +1073,10 @@ class RecoveryServiceAudit(Base):
         ),
         UniqueConstraint("principal_id", "request_id", name="uq_service_request"),
         CheckConstraint(
-            "(actor_kind = 'human' AND actor_user_id IS NOT NULL AND token_id IS NULL AND request_id IS NULL) OR "
-            "(actor_kind = 'service' AND actor_user_id IS NULL AND token_id IS NOT NULL AND request_id IS NOT NULL AND request_hash IS NOT NULL)",
+            "(actor_kind = 'human' AND actor_user_id IS NOT NULL "
+            "AND token_id IS NULL AND request_id IS NULL) OR "
+            "(actor_kind = 'service' AND actor_user_id IS NULL AND token_id IS NOT NULL "
+            "AND request_id IS NOT NULL AND request_hash IS NOT NULL)",
             name="ck_service_audit_actor",
         ),
     )
