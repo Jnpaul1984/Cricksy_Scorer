@@ -454,10 +454,15 @@ async def test_immutable_operational_history_and_downgrade_refusal(harness):
     )
     assert command.returncode != 0
     assert "Cannot downgrade with recovery operational history" in command.stderr
+    from alembic.script import ScriptDirectory
+
+    expected_head = ScriptDirectory(
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "alembic")
+    ).get_current_head()
     async with SessionLocal() as db:
         assert (
             await db.execute(text("SELECT version_num FROM alembic_version"))
-        ).scalar() == "20261130010000"
+        ).scalar() == expected_head
         assert await db.get(models.GameCompletionEvidence, proof_id) is not None
 
 
@@ -496,6 +501,9 @@ print(json.dumps({k:v for k,v in settings.model_dump().items() if k.startswith('
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.splitlines()[-1]) == {
+        "RECOVERY_SERVICE_AUTH_ENABLED": False,
+        "RECOVERY_SERVICE_MUTATIONS_ENABLED": False,
+        "RECOVERY_SERVICE_TOKEN_SECONDS": 300,
         "RECOVERY_MAX_SELECTED": 50,
         "RECOVERY_MAX_RETRIES": 5,
         "RECOVERY_RETRY_DELAYS_SECONDS": [60, 120, 300, 900, 1800],
