@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
+
+from backend.services.recovery_service_client import WorkerSettings
 
 # Resolve relative to backend/ directory
 _ROOT = Path(__file__).resolve().parent
@@ -26,7 +28,7 @@ _DEFAULT_CORS = [
 ]
 
 
-class Settings(BaseSettings):
+class Settings(WorkerSettings):
     """Runtime configuration sourced from environment/Secrets Manager."""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

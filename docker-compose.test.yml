@@ -1,23 +1,55 @@
-version: '3.9'
-
 services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: synthetic-compose-tests-only
+      POSTGRES_DB: issue644or3
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d issue644or3"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    # Ephemeral test storage; no host port or production volume.
+    tmpfs:
+      - /var/lib/postgresql/data
+
   test-runner:
     image: python:3.12-slim
     working_dir: /app
+    network_mode: "service:db"
     depends_on:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:RubyAnita2018@db:5432/cricksy_scorer
+      DATABASE_URL: postgresql+asyncpg://test:synthetic-compose-tests-only@127.0.0.1:5432/issue644or3
+      APP_SECRET_KEY: synthetic-compose-app-key-not-for-production
       CRICKSY_IN_MEMORY_DB: "0"
+      PHASE7B_POSTGRES_MIGRATED_TESTS: "1"
+      PYTHONPATH: /app
       PYTHONUNBUFFERED: "1"
     volumes:
       - ./:/app
       - pip-cache:/root/.cache/pip
     command: >
-      bash -lc "pip install --no-input --upgrade pip && \
-      pip install --no-input -r backend/requirements.txt && \
+      bash -lc "pip install --no-input --upgrade pip &&
+      pip install --no-input -r backend/requirements.txt &&
       cd backend && alembic upgrade head && pytest -q"
+
+  worker-smoke:
+    profiles: ["worker-smoke"]
+    image: python:3.12-slim
+    working_dir: /app
+    environment:
+      CRICKSY_RECOVERY_WORKER_ENABLED: "false"
+      PYTHONPATH: /app
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./:/app:ro
+    # No DB credentials, signing key, service credential, scheduler or live API.
+    command: >
+      sh -c "pip install --no-input 'httpx>=0.27.0' 'pydantic-settings>=2.7.0' &&
+      python -m backend.scripts.run_team_performance_recovery_worker --once"
 
 volumes:
   pip-cache:
