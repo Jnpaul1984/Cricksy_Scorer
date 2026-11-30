@@ -10,6 +10,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from backend.services import game_completion_outbox
+from backend.services import team_performance_recovery_operations as recovery_operations
 from backend.services.organization_service import (
     OrganizationServiceError,
     get_organization_for_member,
@@ -605,6 +606,7 @@ async def record_completion_events(
             )
         )
         if existing is None:
+            recovery_operations.guard_trial_mutation(proof.id)
             existing = models.TeamPerformanceTrialCompletion(
                 trial_id=trial.id,
                 game_id=game_id,
@@ -666,6 +668,11 @@ async def process_completion_event(
     if len(pending_proofs) > 250:
         await _review(db, trial, event, "Completion evidence workload is too large")
         return
+    reservation = recovery_operations.automatic_reservation()
+    if reservation is not None:
+        await recovery_operations.assert_history_allowed(
+            db, pending_proofs, reservation.evidence_id
+        )
     for proof in pending_proofs:
         await record_completion_events(db, game_id=proof.game_id, trial_id_filter=trial.id)
     earlier = (
@@ -765,6 +772,9 @@ async def _process_for_trial(
     valid = await _valid_consumptions(db, trial.id)
     if len(valid) >= 3:
         return
+    # Already-consumed/ineligible predecessors above are read-only no-ops. Any
+    # renewed eligible processing below needs its own durable reservation.
+    recovery_operations.guard_trial_mutation(event.evidence.get("completion_evidence_id"))
     if not await _sources_match(db, trial, trial.prerequisite_sources):
         await _review(db, trial, event, "Frozen prerequisite evidence changed")
         return
@@ -1280,6 +1290,10 @@ async def _dispatch_completion(
                 trial = await db.get(models.TeamPerformanceTrial, event.trial_id)
                 if trial is not None and trial.state == "review_required":
                     outcome = "review_required"
+    except recovery_operations.RecoveryDeferred:
+        # Operational deferral is not a failed trial dispatch and must roll back
+        # any earlier projection in this savepoint, without automatic review resolution.
+        raise
     except Exception as exc:
         # Roll back trial mutations, retaining the outer dispatch lock and core proof.
         outcome, error_code = "failed", type(exc).__name__[:80]

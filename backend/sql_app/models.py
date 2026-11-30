@@ -872,6 +872,109 @@ class GameCompletionRecoveryAudit(Base):
     recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class CompletionRecoveryControl(Base):
+    """One logical automatic run; initially paused. Never match evidence."""
+
+    __tablename__ = "completion_recovery_control"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    fence: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    owner_run_id: Mapped[str | None] = mapped_column(String)
+    lease_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    cursor_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    cursor_id: Mapped[str | None] = mapped_column(String)
+
+
+class CompletionRecoveryRun(Base):
+    __tablename__ = "completion_recovery_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "selected >= 0 AND selected <= selection_limit", name="ck_recovery_selected"
+        ),
+        CheckConstraint("selection_limit BETWEEN 1 AND 50", name="ck_recovery_selection_limit"),
+        CheckConstraint(
+            "state IN ('running', 'finished', 'interrupted', 'timed_out')",
+            name="ck_recovery_run_state",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    owner: Mapped[str] = mapped_column(String(128), nullable=False)
+    fence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+    selected: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    selection_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    deadline_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class CompletionRecoveryProofState(Base):
+    """Automatic accounting only; immediate/manual dispatches never debit it."""
+
+    __tablename__ = "completion_recovery_proof_state"
+    __table_args__ = (
+        CheckConstraint("retries_reserved BETWEEN 0 AND 5", name="ck_recovery_retry_budget"),
+    )
+    evidence_id: Mapped[str] = mapped_column(
+        ForeignKey("game_completion_evidence.id", ondelete="RESTRICT"), primary_key=True
+    )
+    initial_reserved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    retries_reserved: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_eligible_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    lease_run_id: Mapped[str | None] = mapped_column(String)
+    lease_fence: Mapped[int | None] = mapped_column(BigInteger)
+    lease_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CompletionRecoveryAttempt(Base):
+    """Durable reservation/result projection; immutable transitions are audited."""
+
+    __tablename__ = "completion_recovery_attempts"
+    __table_args__ = (
+        UniqueConstraint("evidence_id", "ordinal", name="uq_recovery_proof_ordinal"),
+        UniqueConstraint("run_id", "evidence_id", name="uq_recovery_run_proof"),
+        CheckConstraint("ordinal BETWEEN 0 AND 5", name="ck_recovery_attempt_ordinal"),
+        CheckConstraint(
+            "outcome IN ('reserved', 'processed', 'failed', 'review_required', 'deferred', "
+            "'interrupted', 'deadline', 'superseded')",
+            name="ck_recovery_attempt_outcome",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("completion_recovery_runs.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    evidence_id: Mapped[str] = mapped_column(
+        ForeignKey("game_completion_evidence.id", ondelete="RESTRICT"), nullable=False
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    fence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reserved_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    deadline_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False, default="reserved")
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CompletionRecoveryOperationAudit(Base):
+    """Append-only operational history; does not impersonate a service identity."""
+
+    __tablename__ = "completion_recovery_operation_audit"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("completion_recovery_runs.id", ondelete="RESTRICT"), index=True
+    )
+    evidence_id: Mapped[str | None] = mapped_column(
+        ForeignKey("game_completion_evidence.id", ondelete="RESTRICT")
+    )
+    attempt_id: Mapped[str | None] = mapped_column(
+        ForeignKey("completion_recovery_attempts.id", ondelete="RESTRICT")
+    )
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    event: Mapped[str] = mapped_column(String(40), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class Game(Base):
     __tablename__ = "games"
 
