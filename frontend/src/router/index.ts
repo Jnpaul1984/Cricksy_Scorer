@@ -384,6 +384,12 @@ const router = createRouter({
 
     // --- Admin routes ---
     {
+      path: '/admin/operational-incidents',
+      name: 'AdminOperationalIncidents',
+      component: () => import('@/views/AdminOperationalIncidentsView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: 'Operational Incidents — Cricksy' },
+    },
+    {
       path: '/admin/beta-users',
       name: 'AdminUserManagement',
       component: () => import('@/views/AdminUserManagementView.vue'),

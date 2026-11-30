@@ -25,6 +25,8 @@ from backend.middleware.observability import (  # NEW
     CorrelationIdMiddleware,
 )
 from backend.routes.admin import router as admin_router
+from backend.routes.admin_incidents import router as admin_incidents_router
+from backend.routes.operational_incident_delivery import router as incident_delivery_router
 from backend.routes.ai import router as ai_router
 from backend.routes.ai_insight_review import router as ai_insight_review_router
 from backend.routes.ai_usage import router as ai_usage_router
@@ -508,6 +510,8 @@ def create_app(
     fastapi_app.include_router(ai_usage_router)
     fastapi_app.include_router(matches_router)
     fastapi_app.include_router(admin_router)
+    fastapi_app.include_router(admin_incidents_router)
+    fastapi_app.include_router(incident_delivery_router)
     fastapi_app.include_router(feedback_router)
     fastapi_app.include_router(teams_router)
     fastapi_app.include_router(billing_router)

@@ -472,6 +472,19 @@ async def invoke(
                         )
                     )
                     await db.flush()
+                    # OR-4 ingestion shares this authorization/receipt commit.
+                    # A replay returns above and cannot duplicate incident events.
+                    from backend.services.operational_incident_service import ingest_service
+
+                    await ingest_service(
+                        db,
+                        principal_id=principal.id,
+                        capability=capability,
+                        payload=payload,
+                        result=result,
+                        audit_id=audit_id,
+                        now=await ops._clock(db),
+                    )
                 finally:
                     ops._service_completion_audit.reset(completion_audit)
                     ops._service_grants.reset(grants)

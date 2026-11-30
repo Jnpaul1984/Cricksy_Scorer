@@ -102,13 +102,14 @@ jobs:
 
       - name: Lint OR-1 runtime and migration explicitly
         run: |
-          ruff check backend/config/settings.py backend/services/team_performance_recovery_operations.py backend/services/organization_team_performance_trial_service.py backend/sql_app/models.py backend/sql_app/crud.py backend/alembic/versions/20261130010000_completion_recovery_operations.py backend/security.py backend/security_service.py backend/routes/service_auth.py backend/routes/completion_recovery_service.py backend/api/schemas/completion_recovery_service.py backend/alembic/versions/20261130020000_recovery_service_identity.py backend/services/recovery_service_client.py backend/scripts/run_team_performance_recovery_worker.py
-          ruff format --check backend/services/team_performance_recovery_operations.py backend/alembic/versions/20261130010000_completion_recovery_operations.py backend/security_service.py backend/routes/service_auth.py backend/routes/completion_recovery_service.py backend/api/schemas/completion_recovery_service.py backend/alembic/versions/20261130020000_recovery_service_identity.py backend/services/recovery_service_client.py backend/scripts/run_team_performance_recovery_worker.py
+          ruff check backend/config/settings.py backend/services/team_performance_recovery_operations.py backend/services/organization_team_performance_trial_service.py backend/sql_app/models.py backend/sql_app/crud.py backend/alembic/versions/20261130010000_completion_recovery_operations.py backend/security.py backend/security_service.py backend/routes/service_auth.py backend/routes/completion_recovery_service.py backend/api/schemas/completion_recovery_service.py backend/alembic/versions/20261130020000_recovery_service_identity.py backend/services/recovery_service_client.py backend/scripts/run_team_performance_recovery_worker.py backend/routes/admin_incidents.py backend/routes/operational_incident_delivery.py backend/api/schemas/operational_incidents.py backend/services/operational_incident_service.py backend/services/operational_notification_service.py backend/scripts/run_incident_notification_worker.py backend/alembic/versions/20261130030000_operational_incidents.py
+          ruff format --check backend/services/team_performance_recovery_operations.py backend/alembic/versions/20261130010000_completion_recovery_operations.py backend/security_service.py backend/routes/service_auth.py backend/routes/completion_recovery_service.py backend/api/schemas/completion_recovery_service.py backend/alembic/versions/20261130020000_recovery_service_identity.py backend/services/recovery_service_client.py backend/scripts/run_team_performance_recovery_worker.py backend/routes/admin_incidents.py backend/routes/operational_incident_delivery.py backend/api/schemas/operational_incidents.py backend/services/operational_incident_service.py backend/services/operational_notification_service.py backend/scripts/run_incident_notification_worker.py backend/alembic/versions/20261130030000_operational_incidents.py
 
       - name: Validate default-off recovery worker and test Compose
         run: |
           docker compose -f docker-compose.test.yml config --quiet
           env -u DATABASE_URL -u APP_SECRET_KEY CRICKSY_RECOVERY_WORKER_ENABLED=false python -m backend.scripts.run_team_performance_recovery_worker --once
+          DATABASE_URL=sqlite+aiosqlite:///:memory: APP_SECRET_KEY=ci-synthetic INCIDENT_WORKER_ENABLED=false python -m backend.scripts.run_incident_notification_worker --once
 
       - name: mypy (strict-ish)
         working-directory: backend
@@ -506,7 +507,7 @@ jobs:
           PHASE7B_POSTGRES_MIGRATED_TESTS: "1"
           APP_SECRET_KEY: school-ci-test-secret-not-for-production
           PYTHONPATH: ${{ github.workspace }}
-        run: pytest -q tests/test_organization_team_performance_recovery_operations.py tests/test_recovery_service_authorization.py tests/test_organization_team_performance_recovery_worker.py
+        run: pytest -q tests/test_organization_team_performance_recovery_operations.py tests/test_recovery_service_authorization.py tests/test_organization_team_performance_recovery_worker.py tests/test_operational_incidents.py tests/test_operational_notification_delivery.py
 
   frontend-build:
     name: Frontend (build + type-check)
@@ -544,7 +545,7 @@ jobs:
 
       - name: Team Performance unit tests
         working-directory: frontend
-        run: npm run test:unit -- --run tests/unit/OrganizationTeamPerformanceView.spec.ts
+        run: npm run test:unit -- --run tests/unit/OrganizationTeamPerformanceView.spec.ts tests/unit/AdminOperationalIncidentsView.spec.ts
 
       - name: Build (production)
         working-directory: frontend
@@ -652,3 +653,9 @@ jobs:
       - name: Run School Free E2E gate
         working-directory: frontend
         run: npm run test:e2e:school
+
+      - name: Run private operational incident browser fixtures
+        working-directory: frontend
+        env:
+          CYPRESS_SPEC: cypress/e2e/operational_incidents.cy.ts
+        run: npm run test:e2e

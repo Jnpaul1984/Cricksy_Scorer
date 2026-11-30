@@ -1105,6 +1105,181 @@ class RecoveryServiceAudit(Base):
     recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class OperationalIncidentControl(Base):
+    __tablename__ = "operational_incident_control"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    proof_cursor: Mapped[str | None] = mapped_column(String)
+    principal_cursor: Mapped[str | None] = mapped_column(String)
+    scanned_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OperationalIncident(Base):
+    __tablename__ = "operational_incidents"
+    __table_args__ = (
+        CheckConstraint(
+            "source_kind IN ('service','dispatch') AND code IN ('dispatch_failed','review_required','pending_aging','worker_error','monitor_incomplete','heartbeat_missing')",
+            name="ck_incident_source_code",
+        ),
+        CheckConstraint(
+            "state IN ('open','acknowledged','resolved','disposed')", name="ck_incident_state"
+        ),
+        CheckConstraint("severity IN ('warning','critical')", name="ck_incident_severity"),
+        CheckConstraint(
+            "version >= 1 AND occurrences >= 1 AND escalation >= 0", name="ck_incident_counters"
+        ),
+        Index("ix_incident_due", "state", "escalate_at"),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    dedup_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    source_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_id: Mapped[str] = mapped_column(String, nullable=False)
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    occurrences: Mapped[int] = mapped_column(Integer, nullable=False)
+    escalation: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    acknowledge_by: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    escalate_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class OperationalIncidentEvent(Base):
+    __tablename__ = "operational_incident_events"
+    __table_args__ = (
+        CheckConstraint(
+            "sequence >= 1 AND kind IN ('detected','observed','reopened','escalated','acknowledge','disposition','resolve','pause','resume')",
+            name="ck_incident_event_kind",
+        ),
+        CheckConstraint(
+            "(actor_kind='human' AND request_key IS NOT NULL AND request_hash IS NOT NULL AND source_audit_id IS NULL) OR (actor_kind='service' AND source_audit_id IS NOT NULL AND request_key IS NULL AND request_hash IS NULL) OR (actor_kind='system' AND source_audit_id IS NULL AND request_key IS NULL AND request_hash IS NULL)",
+            name="ck_incident_event_receipt",
+        ),
+        UniqueConstraint("incident_id", "sequence", name="uq_incident_sequence"),
+        CheckConstraint(
+            "actor_kind IN ('human','service','system')", name="ck_incident_actor_kind"
+        ),
+        CheckConstraint(
+            "(actor_kind='human' AND actor_user_id IS NOT NULL AND principal_id IS NULL) OR (actor_kind='service' AND actor_user_id IS NULL AND principal_id IS NOT NULL) OR (actor_kind='system' AND actor_user_id IS NULL AND principal_id IS NULL)",
+            name="ck_incident_actor",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    incident_id: Mapped[str] = mapped_column(
+        ForeignKey("operational_incidents.id", ondelete="RESTRICT"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    principal_id: Mapped[str | None] = mapped_column(
+        ForeignKey("recovery_service_principals.id", ondelete="RESTRICT")
+    )
+    source_audit_id: Mapped[str | None] = mapped_column(
+        ForeignKey("recovery_service_audit.id", ondelete="RESTRICT")
+    )
+    request_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64))
+    reason_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class OperationalMonitorState(Base):
+    __tablename__ = "operational_monitor_state"
+    principal_id: Mapped[str] = mapped_column(
+        ForeignKey("recovery_service_principals.id", ondelete="RESTRICT"), primary_key=True
+    )
+    last_heartbeat_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    last_scan_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    complete: Mapped[bool | None] = mapped_column(Boolean)
+
+
+class OperationalNotification(Base):
+    __tablename__ = "operational_notification_outbox"
+    __table_args__ = (
+        CheckConstraint(
+            "(state='leased' AND lease_id IS NOT NULL AND lease_until IS NOT NULL) OR (state!='leased' AND lease_id IS NULL AND lease_until IS NULL)",
+            name="ck_notification_lease",
+        ),
+        UniqueConstraint("event_id", "channel", "target", name="uq_incident_notification"),
+        CheckConstraint(
+            "state IN ('pending','leased','unknown','delivered','failed')",
+            name="ck_notification_state",
+        ),
+        CheckConstraint(
+            "channel IN ('email','mobile') AND target IN ('primary','backup')",
+            name="ck_notification_target",
+        ),
+        CheckConstraint(
+            "send_count BETWEEN 0 AND 5 AND sequence >= 0", name="ck_notification_budget"
+        ),
+        Index("ix_notification_due", "state", "next_attempt_at"),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    incident_id: Mapped[str] = mapped_column(
+        ForeignKey("operational_incidents.id", ondelete="RESTRICT"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("operational_incident_events.id", ondelete="RESTRICT"), nullable=False
+    )
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)
+    target: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    send_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lease_id: Mapped[str | None] = mapped_column(String)
+    lease_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class OperationalNotificationAttempt(Base):
+    __tablename__ = "operational_notification_attempts"
+    __table_args__ = (
+        CheckConstraint("deadline_at > started_at", name="ck_notification_attempt_time"),
+        UniqueConstraint("notification_id", "sequence", name="uq_notification_attempt"),
+        CheckConstraint(
+            "kind IN ('send','reconcile') AND sequence >= 1", name="ck_notification_attempt"
+        ),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    notification_id: Mapped[str] = mapped_column(
+        ForeignKey("operational_notification_outbox.id", ondelete="RESTRICT"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    deadline_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class OperationalNotificationReceipt(Base):
+    __tablename__ = "operational_notification_receipts"
+    __table_args__ = (
+        CheckConstraint(
+            "receipt_digest IS NULL OR length(receipt_digest)=64",
+            name="ck_notification_receipt_digest",
+        ),
+        UniqueConstraint("attempt_id", name="uq_notification_receipt"),
+        CheckConstraint(
+            "outcome IN ('delivered','retryable','unknown','permanent')",
+            name="ck_notification_outcome",
+        ),
+        CheckConstraint(
+            "outcome != 'delivered' OR receipt_digest IS NOT NULL",
+            name="ck_notification_delivery_proof",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    attempt_id: Mapped[str] = mapped_column(
+        ForeignKey("operational_notification_attempts.id", ondelete="RESTRICT"), nullable=False
+    )
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    receipt_digest: Mapped[str | None] = mapped_column(String(64))
+    recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class Game(Base):
     __tablename__ = "games"
 
