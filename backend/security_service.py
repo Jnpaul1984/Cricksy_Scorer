@@ -485,6 +485,9 @@ async def invoke(
                         audit_id=audit_id,
                         now=await ops._clock(db),
                     )
+                    # Preserve OR-2's final authorization barrier after the
+                    # additional OR-4 database work as well.
+                    await _authorize(db, raw, capability)
                 finally:
                     ops._service_completion_audit.reset(completion_audit)
                     ops._service_grants.reset(grants)

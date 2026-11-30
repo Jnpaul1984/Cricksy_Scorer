@@ -277,7 +277,9 @@ async def test_pause_resume_atomic_human_audit_and_no_gate_activation(incident_c
         and settings.RECOVERY_SERVICE_MUTATIONS_ENABLED is False
     )
     assert settings.WORKER_ENABLED is False
-    assert (await call(service.listing, user_id=incident_case["admin"]))["recovery"]["paused"] is False
+    assert (await call(service.listing, user_id=incident_case["admin"]))["recovery"][
+        "paused"
+    ] is False
 
 
 async def test_review_required_never_auto_resolved_or_repaired(incident_case):
@@ -553,3 +555,28 @@ async def test_empty_migration_roundtrip_preserves_completion_evidence(incident_
         assert (await db.get(m.GameCompletionEvidence, "roundtrip-proof")).evidence == {
             "preserve": True
         }
+
+
+async def test_gate_change_during_ingestion_rolls_back_receipt_and_incident(
+    incident_case, monkeypatch
+):
+    from backend.tests.test_recovery_service_authorization import identity as fixture, invoke
+
+    identity = await fixture.__wrapped__(monkeypatch)
+    original = service.ingest_service
+
+    async def pause_gate(*args, **kwargs):
+        await original(*args, **kwargs)
+        monkeypatch.setattr(settings, "RECOVERY_SERVICE_MUTATIONS_ENABLED", False)
+
+    monkeypatch.setattr(service, "ingest_service", pause_gate)
+    with pytest.raises(HTTPException) as error:
+        await invoke(identity, "incident:report", code="worker_error", request_id="gate-boundary")
+    assert error.value.status_code == 503
+    async with SessionLocal() as db:
+        assert not await db.scalar(
+            select(m.RecoveryServiceAudit).where(
+                m.RecoveryServiceAudit.request_id == "gate-boundary"
+            )
+        )
+        assert not await db.scalar(select(m.OperationalIncident))
