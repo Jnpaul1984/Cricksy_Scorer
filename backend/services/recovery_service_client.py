@@ -267,6 +267,7 @@ class RecoveryServiceClient:
             transport=transport,
             trust_env=False,
             follow_redirects=False,
+            timeout=config.WORKER_ITEM_SECONDS,
             limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
         )
         self.token = SecretStr("")
