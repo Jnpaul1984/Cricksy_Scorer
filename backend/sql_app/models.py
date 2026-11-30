@@ -961,6 +961,26 @@ class CompletionRecoveryOperationAudit(Base):
     """Append-only operational history; does not impersonate a service identity."""
 
     __tablename__ = "completion_recovery_operation_audit"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["service_audit_id", "service_principal_id", "service_token_id"],
+            [
+                "recovery_service_audit.id",
+                "recovery_service_audit.principal_id",
+                "recovery_service_audit.token_id",
+            ],
+            name="fk_recovery_operation_service_actor",
+            ondelete="RESTRICT",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        CheckConstraint(
+            "(service_principal_id IS NULL AND service_token_id IS NULL AND service_audit_id IS NULL) OR "
+            "(actor_user_id IS NULL AND service_principal_id IS NOT NULL AND "
+            "service_token_id IS NOT NULL AND service_audit_id IS NOT NULL)",
+            name="ck_recovery_operation_actor",
+        ),
+    )
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     run_id: Mapped[str | None] = mapped_column(
         ForeignKey("completion_recovery_runs.id", ondelete="RESTRICT"), index=True
@@ -972,8 +992,113 @@ class CompletionRecoveryOperationAudit(Base):
         ForeignKey("completion_recovery_attempts.id", ondelete="RESTRICT")
     )
     actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    service_principal_id: Mapped[str | None] = mapped_column(
+        ForeignKey("recovery_service_principals.id", ondelete="RESTRICT")
+    )
+    service_token_id: Mapped[str | None] = mapped_column(
+        ForeignKey("recovery_service_tokens.id", ondelete="RESTRICT")
+    )
+    service_audit_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "recovery_service_audit.id", ondelete="RESTRICT", deferrable=True, initially="DEFERRED"
+        )
+    )
     event: Mapped[str] = mapped_column(String(40), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
+    recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class RecoveryServicePrincipal(Base):
+    """No User relationship or administrator privileges; enrollment starts inactive."""
+
+    __tablename__ = "recovery_service_principals"
+    __table_args__ = (CheckConstraint("epoch >= 1", name="ck_service_epoch"),)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    credential_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    credential_expires_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    capabilities: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    team_scopes: Mapped[list[dict[str, str]]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class RecoveryServiceToken(Base):
+    """Immutable token facts. Revocation uses the principal epoch, never audit edits."""
+
+    __tablename__ = "recovery_service_tokens"
+    __table_args__ = (
+        UniqueConstraint("id", "principal_id", name="uq_service_token_actor"),
+        UniqueConstraint("principal_id", "nonce", name="uq_service_token_nonce"),
+        CheckConstraint("epoch >= 1", name="ck_service_token_epoch"),
+        CheckConstraint(
+            "expires_at > issued_at AND expires_at <= issued_at + interval '300 seconds'",
+            name="ck_service_token_lifetime",
+        ).ddl_if(dialect="postgresql"),
+        CheckConstraint(
+            "purpose = 'completion-recovery' AND audience = 'cricksy-recovery-api'",
+            name="ck_service_token_purpose",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    principal_id: Mapped[str] = mapped_column(
+        ForeignKey("recovery_service_principals.id", ondelete="RESTRICT"), nullable=False
+    )
+    digest: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(40), nullable=False)
+    audience: Mapped[str] = mapped_column(String(40), nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    nonce: Mapped[str] = mapped_column(String(64), nullable=False)
+    issued_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class RecoveryServiceAudit(Base):
+    """Append-only lifecycle and idempotent operation results, with actual actors."""
+
+    __tablename__ = "recovery_service_audit"
+    __table_args__ = (
+        UniqueConstraint("id", "principal_id", "token_id", name="uq_service_audit_actor"),
+        ForeignKeyConstraint(
+            ["token_id", "principal_id"],
+            ["recovery_service_tokens.id", "recovery_service_tokens.principal_id"],
+            name="fk_service_audit_token_actor",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("principal_id", "request_id", name="uq_service_request"),
+        CheckConstraint(
+            "(actor_kind = 'human' AND actor_user_id IS NOT NULL AND token_id IS NULL AND request_id IS NULL) OR "
+            "(actor_kind = 'service' AND actor_user_id IS NULL AND token_id IS NOT NULL AND request_id IS NOT NULL AND request_hash IS NOT NULL)",
+            name="ck_service_audit_actor",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    principal_id: Mapped[str] = mapped_column(
+        ForeignKey("recovery_service_principals.id", ondelete="RESTRICT"), nullable=False
+    )
+    token_id: Mapped[str | None] = mapped_column(
+        ForeignKey("recovery_service_tokens.id", ondelete="RESTRICT")
+    )
+    actor_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    operation: Mapped[str] = mapped_column(String(32), nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    request_hash: Mapped[str | None] = mapped_column(String(64))
+    response: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("completion_recovery_runs.id", ondelete="RESTRICT")
+    )
+    attempt_id: Mapped[str | None] = mapped_column(
+        ForeignKey("completion_recovery_attempts.id", ondelete="RESTRICT")
+    )
+    completion_audit_id: Mapped[str | None] = mapped_column(
+        ForeignKey("game_completion_recovery_audit.id", ondelete="RESTRICT")
+    )
     recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

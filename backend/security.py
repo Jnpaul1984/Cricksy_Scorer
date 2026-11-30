@@ -160,6 +160,8 @@ async def get_current_user(
     )
     try:
         payload = _jwt_decode(token, settings.app_secret_key)
+        if any(claim in payload for claim in ("purpose", "aud", "principal_type")):
+            raise credentials_exception
         user_id: str | None = payload.get("sub")
         email: str | None = payload.get("email")
         if user_id is None:
@@ -204,6 +206,8 @@ async def get_current_user_optional(
         return None
     try:
         payload = _jwt_decode(token, settings.app_secret_key)
+        if any(claim in payload for claim in ("purpose", "aud", "principal_type")):
+            return None
         user_id: str | None = payload.get("sub")
         email: str | None = payload.get("email")
         if user_id is None:

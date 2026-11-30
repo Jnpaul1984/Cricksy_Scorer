@@ -29,6 +29,7 @@ import sys
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
 from backend.config import settings
 from backend.sql_app import models
@@ -62,6 +63,19 @@ _automatic: ContextVar[Reservation | None] = ContextVar(
     "completion_recovery_reservation", default=None
 )
 
+# Only the OR-2 dispatcher delegates a transaction, after locking/authorizing its
+# principal. Internal OR-1 callers retain the idle-session requirement.
+_delegated: ContextVar[Any] = ContextVar("recovery_service_transaction", default=None)
+_service_actor: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "recovery_service_actor", default=None
+)
+_service_grants: ContextVar[frozenset[tuple[str, str]] | None] = ContextVar(
+    "recovery_service_grants", default=None
+)
+_service_completion_audit: ContextVar[str | None] = ContextVar(
+    "recovery_service_completion_audit", default=None
+)
+
 
 def automatic_reservation() -> Reservation | None:
     return _automatic.get()
@@ -90,6 +104,13 @@ class _transaction:
 
     async def __aenter__(self):
         db = self.db
+        delegated = _delegated.get()
+        if delegated is not None:
+            if delegated.db is not db or not db.in_transaction():
+                raise RuntimeError("Invalid delegated recovery transaction")
+            self.joined = True
+            return delegated
+        self.joined = False
         if db.get_bind().dialect.name != "postgresql":
             raise RuntimeError("Durable recovery requires migrated PostgreSQL")
         if db.in_transaction():
@@ -113,6 +134,8 @@ class _transaction:
         self.timeout.reschedule(min(current, deadline) if current is not None else deadline)
 
     async def __aexit__(self, exc_type, exc, traceback):
+        if self.joined:
+            return False
         try:
             return await self.transaction.__aexit__(exc_type, exc, traceback)
         finally:
@@ -150,12 +173,16 @@ async def _state(db: AsyncSession, evidence_id: str) -> models.CompletionRecover
 def _audit(
     db, now, event, *, run_id=None, evidence_id=None, attempt_id=None, actor=None, reason=""
 ):
+    service = _service_actor.get()
     db.add(
         models.CompletionRecoveryOperationAudit(
             run_id=run_id,
             evidence_id=evidence_id,
             attempt_id=attempt_id,
             actor_user_id=actor,
+            service_principal_id=service[0] if service else None,
+            service_token_id=service[1] if service else None,
+            service_audit_id=service[2] if service else None,
             event=event,
             reason=reason or event,
             recorded_at=now,
@@ -447,6 +474,11 @@ async def reserve_next(db: AsyncSession, *, run_id: str, owner: str) -> Reservat
         ).all()
         for dispatch, proof in candidates:
             control.cursor_at, control.cursor_id = proof.occurred_at, proof.id
+            if _service_grants.get() is not None:
+                from backend.security_service import proof_allowed
+
+                if not await proof_allowed(db, proof, _service_grants.get()):
+                    continue
             state = await _state(db, proof.id)
             if not _eligible(state, dispatch, proof, now) or not await _history_ready(db, proof):
                 continue
@@ -553,6 +585,10 @@ async def execute_reserved(db: AsyncSession, reservation: Reservation) -> str:
             control, now = await _control(db), await _clock(db)
             await _owned(db, control, reservation.run_id, reservation.owner, now)
             attempt = await _attempt(db, reservation)
+            if _service_grants.get() is not None:
+                from backend.security_service import require_proof
+
+                await require_proof(db, reservation.evidence_id, _service_grants.get())
             if attempt.outcome != "reserved":
                 return attempt.outcome
             state = await _state(db, reservation.evidence_id)
@@ -604,6 +640,21 @@ async def execute_reserved(db: AsyncSession, reservation: Reservation) -> str:
                             operator_user_id=None,
                             reason=f"Scheduled recovery run {reservation.run_id}",
                         )
+                        if _service_actor.get() is not None:
+                            _service_completion_audit.set(
+                                await db.scalar(
+                                    select(models.GameCompletionRecoveryAudit.id)
+                                    .where(
+                                        models.GameCompletionRecoveryAudit.evidence_id
+                                        == reservation.evidence_id,
+                                        models.GameCompletionRecoveryAudit.reason
+                                        == f"Scheduled recovery run {reservation.run_id}",
+                                        models.GameCompletionRecoveryAudit.actor_user_id.is_(None),
+                                    )
+                                    .order_by(models.GameCompletionRecoveryAudit.recorded_at.desc())
+                                    .limit(1)
+                                )
+                            )
                     finally:
                         _automatic.reset(token)
                 now = await _clock(db)
@@ -615,8 +666,12 @@ async def execute_reserved(db: AsyncSession, reservation: Reservation) -> str:
     except StaleRecoveryLease:
         raise
     except TimeoutError:
+        if _delegated.get() is not None:
+            raise
         return await _record_aborted(db, reservation, "deadline")
     except RecoveryDeferred:
+        if _delegated.get() is not None:
+            raise
         return await _record_aborted(db, reservation, "deferred")
 
 
