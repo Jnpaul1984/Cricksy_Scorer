@@ -1,9 +1,12 @@
 """Internal, PostgreSQL-only recovery foundation. Nothing schedules or exposes it.
 
-Transactions are owned here: callers must supply an idle AsyncSession. Lock order
-is control -> run -> automatic proof state -> dispatch -> sorted trial locks.
-Immediate/manual paths retain dispatch -> trial locks and never acquire control.
-History checks after trial locking are reads, never reverse-order dispatch locks.
+Transactions are owned here: callers must supply an idle AsyncSession. Every
+automatic mutation first locks the singleton control, serializing run ownership.
+Reservation then locks candidate dispatches before their proof coordination rows;
+execution locks proof coordination, dispatch, then sorted trial rows. The shared
+control prevents these two automatic lock orders running concurrently. Immediate/
+manual paths retain dispatch -> trial locks and never acquire control/proof-state
+locks. History checks after trial locking are reads, never reverse dispatch locks.
 
 Accounting: never-dispatched pending proof gets one initial reservation (ordinal
 0), after the pending grace. All subsequent scheduled executions are retries
